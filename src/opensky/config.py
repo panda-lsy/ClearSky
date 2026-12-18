@@ -65,12 +65,17 @@ class Config:
     confirm_all_actions: bool = False
     mouse_interrupt: bool = True
     grab_selection: bool = True
-    wake_word: bool = False  # True: with no task running, act only on sentences that start with "Sky"
+    wake_word: bool = False  # True: with no task running, act only on sentences that start with a wake name
+    wake_names: str = ""  # comma-separated custom wake names / assistant aliases (e.g. "小天, 贾维斯")
+    voiceprint_enabled: bool = False  # True: verify speaker against local ~/.opensky/voiceprint.json
+    voiceprint_threshold: float = 0.65  # cosine similarity threshold (0.40..0.90)
     microphone: str = ""  # input device name; empty means the system default microphone
     instructions: str = ""  # the user's own rules, added to every task
-    speak_captions: bool = True  # say on-screen captions out loud, when the speak extra is installed
+    edge_tts_consent: bool = False  # Explicit permission to send captions to the online Edge service
+    speak_captions: bool = False  # say on-screen captions out loud, when the speak extra is installed
     speaker_voice: str = "alba"  # a Pocket TTS voice; Settings lists them
     ui_language: str = "auto"  # interface language: "auto", "zh-CN", or "en-US"
+    ui_theme: str = "auto"  # color theme: "auto", "light", or "dark"
 
     stt_model: str = "whisper-1"
     speech_model: str = "sensevoice-small-int8"  # local ASR model id, "whisper", "parakeet", "custom", or "cloud"

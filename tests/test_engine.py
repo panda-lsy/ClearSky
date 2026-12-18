@@ -47,6 +47,20 @@ class Shell:
         return event
 
 
+def test_voice_startup_is_not_reported_as_missing_dependencies(monkeypatch):
+    from opensky import voice
+
+    # Exercise an actual missing-package condition independent of the test host.
+    monkeypatch.setattr(voice, "packages_installed", lambda: False)
+    shell = Shell()
+    shell.engine._voice_starting = True
+    shell.send(type="voice.start")
+    assert "Voice is starting" in shell.next("status")["text"]
+    shell.engine._voice_starting = False
+    shell.send(type="voice.start")
+    assert "pip install" in shell.next("status")["text"]
+
+
 def test_task_clicks_and_finishes_with_the_answer():
     shell = Shell([
         reply(calls=[tool_call("1", "click", json.dumps({"x": 10, "y": 20}))]),
@@ -371,8 +385,9 @@ def test_always_on_acts_only_on_sentences_that_start_with_the_wake_word():
     shell = always_on([reply("Opened it.")])
     recorder = with_voice(shell, "turn that music down", "Sky, open the downloads folder")
     shell.engine.listen()
-    recorder.on_done()  # someone in the room, not talking to OpenSky
+    shell.engine._hear(b"unrelated", listening=True)  # not talking to OpenSky
     recorder.on_done()
+    assert shell.next("summon") == {"type": "summon", "label": "", "voice": True}
     assert shell.next("transcript")["text"] == "open the downloads folder"
     assert shell.next("finished")["answer"] == "Opened it."
     assert len(shell.client.requests) == 1
@@ -384,9 +399,33 @@ def test_saying_only_the_wake_word_takes_the_next_sentence():
     recorder = with_voice(shell, "Hey Sky.", "what time is it")
     shell.engine.listen()
     recorder.on_done()
+    assert shell.next("summon") == {"type": "summon", "label": "", "voice": True}
+    assert shell.engine.wake_capture and shell.engine.recording
     recorder.on_done()
+    assert shell.next("voice.capture")["on"] is False
     assert shell.next("transcript")["text"] == "what time is it"
     shell.next("finished")
+    assert len(shell.client.requests) == 1
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_wake_capture_cancellation_or_silence_preserves_passive_listening(timeout):
+    shell = always_on()
+    recorder = with_voice(shell, "Sky", "", "unrelated background speech")
+    shell.engine.listen()
+    shell.engine._hear(b"wake", listening=True)
+    assert shell.next("summon")["voice"] is True
+    shell.engine._hear(b"silence", listening=True)
+    assert shell.engine.wake_capture
+    if timeout:
+        shell.engine.check_microphone(shell.engine.awake_until + 0.1)
+    else:
+        shell.send(type="voice.cancel")
+    assert shell.next("voice.capture") == {"type": "voice.capture", "on": False, "timed_out": timeout}
+    assert not shell.engine.wake_capture
+    assert shell.engine.recording
+    shell.engine._hear(b"background", listening=True)
+    assert not shell.client.requests
 
 
 def test_without_the_wake_word_setting_every_sentence_is_a_task():
@@ -634,6 +673,7 @@ class FakeSpeaker:
 
 
 def talking(replies=(), **cfg):
+    cfg.setdefault("speak_captions", True)
     shell = Shell(replies, cfg=Config(provider="openai", model="m", api_key="sk-test", **cfg))
     shell.engine.speaker = FakeSpeaker()
     return shell, shell.engine.speaker
@@ -743,7 +783,8 @@ def test_a_caption_that_comes_after_stop_is_not_spoken():
     assert speaker.said == ["Hi."]
 
 
-def test_a_voice_can_be_heard_and_chosen_in_settings():
+def test_a_voice_can_be_heard_and_chosen_in_settings(monkeypatch):
+    monkeypatch.setattr("opensky.engine.pocket_available", lambda: True)
     shell, speaker = talking()
     shell.send(type="settings.get", id=1)
     assert "marius" in shell.reply_to(1)["result"]["voices"]
@@ -791,6 +832,13 @@ def test_chinese_wake_confirm_and_quit_patterns():
 
 def test_locale_changed_and_asr_commands(monkeypatch, tmp_path):
     from opensky import asr
+    from dataclasses import replace
+    from hashlib import sha256
+
+    spec = asr.CATALOG["sensevoice-small-int8"]
+    monkeypatch.setitem(asr.CATALOG, spec.id, replace(spec, file_checksums={
+        "model.int8.onnx": (2, sha256(b"ok").hexdigest()),
+    }))
 
     monkeypatch.setenv("OPENSKY_MODELS_DIR", str(tmp_path))
     shell = Shell()
@@ -836,3 +884,273 @@ def test_locale_changed_and_asr_commands(monkeypatch, tmp_path):
     res = shell.reply_to(4)["result"]
     assert res["deleted"] is True
     assert not asr.is_installed("sensevoice-small-int8")
+
+
+def test_custom_wake_names_and_voiceprint_commands(monkeypatch, tmp_path):
+    from opensky.engine import build_quit_pattern, build_wake_pattern, parse_wake_names
+    from test_voiceprint import _synth_wav
+
+    monkeypatch.setenv("OPENSKY_HOME", str(tmp_path))
+    assert parse_wake_names("贾维斯，小天、Jarvis, 贾维斯") == ["贾维斯", "小天", "Jarvis"]
+
+    wake_re = build_wake_pattern(["贾维斯", "Jarvis"])
+    m = wake_re.match("嘿贾维斯，打开记事本")
+    assert m is not None and m.group(1) == "打开记事本"
+    m_en = wake_re.match("Jarvis, open settings")
+    assert m_en is not None and m_en.group(1) == "open settings"
+    assert build_quit_pattern(["贾维斯"]).match("关闭贾维斯") is not None
+
+    shell = Shell()
+    shell.send(
+        type="settings.save",
+        id=1,
+        provider="openai",
+        wake_names="贾维斯, Jarvis",
+        voiceprint_enabled=True,
+        voiceprint_threshold=0.7,
+    )
+    assert shell.next("wake.changed") == {"type": "wake.changed", "wake_names": "贾维斯, Jarvis"}
+    assert shell.reply_to(1)["ok"] is True
+    assert shell.saved[-1].wake_names == "贾维斯, Jarvis"
+    assert shell.saved[-1].voiceprint_enabled is True
+    assert shell.saved[-1].voiceprint_threshold == 0.7
+
+    # Simulate enrolling a voiceprint via _hear while _enrolling_voiceprint is active
+    owner_wav = _synth_wav((180.0, 540.0, 1260.0, 2340.0))
+    shell.engine._enrolling_voiceprint = True
+    shell.engine._hear(owner_wav, listening=True)
+    enrolled = shell.next("voiceprint.enrolled")
+    assert enrolled["ok"] is True and enrolled["sample_count"] == 1
+
+    shell.send(type="voiceprint.status", id=2)
+    st = shell.reply_to(2)["result"]
+    assert st["enrolled"] is True and st["sample_count"] == 1
+
+    shell.send(type="voiceprint.clear", id=3)
+    cleared = shell.reply_to(3)["result"]
+    assert cleared["deleted"] is True and cleared["enrolled"] is False
+
+
+def test_strata_and_polystrata_are_local_options():
+    shell = Shell()
+    shell.send(type="settings.get", id=1)
+    reply = shell.reply_to(1)
+    options = {p["id"]: p for p in reply["result"]["providers"]}
+    assert options["strata"]["kind"] == options["polystrata"]["kind"] == "local"
+
+
+def test_general_save_preserves_provider_endpoint_and_model():
+    shell = Shell()
+    cfg = shell.engine.cfg
+    cfg.provider = "polystrata"
+    cfg.model = "test-model"
+    cfg.base_url = "http://127.0.0.1:54321/v1"
+    shell.send(type="settings.save", id=1, ui_language="zh-CN")
+    assert shell.reply_to(1)["ok"] is True
+    assert (cfg.provider, cfg.model, cfg.base_url) == ("polystrata", "test-model", "http://127.0.0.1:54321/v1")
+    assert cfg.ui_language == "zh-CN"
+
+
+def test_hello_reports_asr_readiness_separately_from_microphone():
+    shell = Shell()
+    shell.engine.recorder = object()
+    assert shell.engine.hello({})["voice"] is True
+    assert shell.engine.hello({})["asr_ready"] is False
+    shell.engine.transcribe = lambda _: "test"
+    assert shell.engine.hello({})["asr_ready"] is True
+
+
+def test_local_strata_model_discovery_uses_explicit_openai_endpoint(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from opensky import secrets
+
+    paths = []
+
+    class ModelsHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"object":"list","data":[{"id":"local-strata-test","object":"model","created":0,"owned_by":"local"}]}')
+
+    monkeypatch.setattr(secrets, "get_key", lambda _provider: None)
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelsHandler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            shell = Shell()
+            for provider in ("strata", "polystrata"):
+                assert shell.engine.list_models({
+                    "provider": provider, "base_url": f"http://127.0.0.1:{server.server_port}/v1"
+                }) == ["local-strata-test"]
+        finally:
+            server.shutdown()
+    assert paths == ["/v1/models", "/v1/models"]
+
+
+def test_windows_voice_selection_and_explicit_preview(monkeypatch):
+    name = "windows:zh-CN:Microsoft Huihui Desktop"
+    monkeypatch.setattr("opensky.engine.windows_tts.voices", lambda: (name,))
+    monkeypatch.setattr("opensky.engine.pocket_available", lambda: False)
+    shell, speaker = talking(speak_captions=False)
+    shell.send(type="settings.get", id=1)
+    assert name in shell.reply_to(1)["result"]["voices"]
+    shell.send(type="settings.save", id=2, speaker_voice=name, speak_captions=True)
+    assert shell.reply_to(2)["ok"] is True
+    assert shell.saved[-1].speaker_voice == name and shell.saved[-1].speak_captions
+    shell.send(type="voice.preview", voice=name)
+    assert shell.next("preview")["voice"] == name
+    assert speaker.said == []
+    shell.send(type="voice.hush")
+    assert speaker.hushed
+
+
+def test_edge_voice_needs_explicit_consent_for_caption_and_preview():
+    name = "edge:zh-CN-XiaoxiaoNeural"
+    shell, speaker = talking(speak_captions=True, speaker_voice=name)
+    shell.engine.speak("不要传输")
+    assert speaker.said == []
+    shell.send(type="voice.preview", voice=name)
+    assert shell.events.empty()
+    shell.send(type="voice.preview", voice=name, online_confirmed=True)
+    assert shell.next("preview")["voice"] == name
+    shell.send(type="settings.save", id=3, edge_tts_consent=True)
+    assert shell.reply_to(3)["ok"] is True
+    shell.engine.speak("允许播报")
+    assert speaker.said == ["允许播报"]
+
+
+def test_voice_start_during_slow_init_never_reports_missing_packages(monkeypatch):
+    from opensky import voice
+
+    monkeypatch.setattr(voice, "packages_installed", lambda: True)
+    monkeypatch.setattr(voice, "last_init_error", lambda: "PortAudio timeout")
+    shell = Shell(cfg=Config(provider="openai", api_key="k"))
+    shell.engine.recorder = None
+    shell.engine._voice_starting = True
+    shell.send(type="voice.start")
+    starting_msg = shell.next("status")["text"]
+    assert "starting" in starting_msg.lower()
+    assert "pip install" not in starting_msg.lower()
+
+    # Even after startup finishes with a driver error, installed packages must not report missing extra.
+    shell.engine._voice_starting = False
+    shell.send(type="voice.start")
+    driver_msg = shell.next("status")["text"]
+    assert "PortAudio timeout" in driver_msg
+    assert "pip install" not in driver_msg.lower()
+
+
+def test_clearsky_and_chinese_wake_names_work_by_default():
+    from opensky.engine import QUIT, WAKE
+
+    assert WAKE.match("ClearSky open browser").group(1) == "open browser"
+    assert WAKE.match("晴空，帮我打开浏览器").group(1) == "帮我打开浏览器"
+    assert QUIT.match("退出晴空") is not None
+    assert QUIT.match("Quit ClearSky") is not None
+
+
+def test_chat_history_tracks_actions_context_and_resets():
+    shell = Shell([
+        reply(calls=[tool_call("1", "press_keys", json.dumps({"keys": ["enter"]}))]),
+        reply("All done."),
+    ])
+    shell.send(type="task.run", text="press enter for me")
+    assert shell.next("finished")["answer"] == "All done."
+
+    shell.send(type="chat.history", id=1)
+    hist = shell.reply_to(1)["result"]
+    assert hist["running"] is False
+    assert len(hist["turns"]) == 1
+    turn = hist["turns"][0]
+    assert turn["user"] == "press enter for me"
+    assert turn["answer"] == "All done."
+    assert turn["status"] == "done"
+    assert any(a["kind"] == "tool" for a in turn["actions"])
+    assert any(m["role"] == "user" and "press enter for me" in m["text"] for m in hist["context_messages"])
+
+    shell.send(type="chat.new")
+    shell.send(type="chat.history", id=2)
+    cleared = shell.reply_to(2)["result"]
+    assert cleared["turns"] == []
+    assert not any("press enter for me" in m["text"] for m in cleared["context_messages"])
+
+
+def test_model_test_reports_latency_and_reply(monkeypatch):
+    from opensky import llm
+
+    def fake_probe(cfg):
+        return {
+            "ok": True,
+            "model": cfg.model or "gpt-4o-mini",
+            "ttft_ms": 120,
+            "total_ms": 240,
+            "reply": "OK",
+        }
+
+    monkeypatch.setattr(llm, "test_model", fake_probe)
+    shell = Shell()
+    shell.send(type="model.test", id=1, provider="openai", model="gpt-4o-mini", api_key="sk-test")
+    res = shell.reply_to(1)
+    assert res["ok"] is True
+    assert res["result"]["ttft_ms"] == 120
+    assert res["result"]["total_ms"] == 240
+    assert res["result"]["reply"] == "OK"
+
+
+def test_reload_transcriber_falls_back_to_installed_local_asr(monkeypatch):
+    from opensky import asr
+
+    shell = Shell(cfg=Config(provider="openai", api_key="sk-test", speech_model="parakeet"))
+    monkeypatch.setattr(asr, "runtime_available", lambda mid: mid == "sensevoice-small-int8")
+    monkeypatch.setattr(asr, "is_installed", lambda mid, *_a, **_k: mid == "sensevoice-small-int8")
+
+    def fake_make(cfg):
+        if cfg.speech_model == "sensevoice-small-int8":
+            return (lambda _wav: "hi"), None, "SenseVoice Small (INT8)"
+        return None, None, "not downloaded"
+
+    monkeypatch.setattr(asr, "make_transcriber", fake_make)
+    assert shell.engine.reload_transcriber() is True
+    assert shell.engine.cfg.speech_model == "sensevoice-small-int8"
+    assert shell.engine.transcribe is not None
+
+
+def test_model_test_accepts_polystrata_and_strata(monkeypatch):
+    from opensky import llm
+
+    seen = []
+
+    def fake_probe(cfg):
+        seen.append((cfg.provider, cfg.base_url, cfg.model))
+        return {"ok": True, "model": cfg.model, "ttft_ms": 42, "total_ms": 80, "reply": "OK"}
+
+    monkeypatch.setattr(llm, "test_model", fake_probe)
+    shell = Shell()
+    for idx, provider in enumerate(("polystrata", "strata"), start=1):
+        shell.send(
+            type="model.test",
+            id=idx,
+            provider=provider,
+            base_url="http://127.0.0.1:54321/v1",
+            model="local-test",
+        )
+        res = shell.reply_to(idx)
+        assert res["ok"] is True
+        assert res["result"]["ttft_ms"] == 42
+    assert seen == [
+        ("polystrata", "http://127.0.0.1:54321/v1", "local-test"),
+        ("strata", "http://127.0.0.1:54321/v1", "local-test"),
+    ]
+
+
+def test_preview_voice_emits_error_when_local_pack_uninstalled(monkeypatch):
+    from opensky import tts_models
+
+    shell, _ = talking()
+    local_voice = next(iter(tts_models.PACKS))
+    monkeypatch.setattr(tts_models, "installed", lambda _v: False)
+    shell.send(type="voice.preview", voice=local_voice)
+    ev = shell.next("preview")
+    assert ev["state"] == "error" and ev["voice"] == local_voice

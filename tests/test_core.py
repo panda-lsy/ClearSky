@@ -1,6 +1,7 @@
 import json
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -410,6 +411,37 @@ def test_recorder_opens_the_chosen_microphone(monkeypatch):
     rec.start()
     assert _FakeStream.opened[-1]["device"] == "USB headset, Windows WASAPI"
     rec.stop()
+
+
+def test_compact_input_devices_filters_windows_noise_and_duplicates(monkeypatch):
+    from opensky.voice import input_devices
+
+    fake = SimpleNamespace(
+        query_devices=lambda: [
+            {"name": "Microsoft 声音映射器 - Input", "max_input_channels": 2, "hostapi": 0},
+            {"name": "麦克风阵列 (Realtek(R) Audio)", "max_input_channels": 2, "hostapi": 0},
+            {"name": "麦克风 (Steam Streaming Microphone", "max_input_channels": 2, "hostapi": 0},
+            {"name": "主声音捕获驱动程序", "max_input_channels": 2, "hostapi": 1},
+            {"name": "麦克风阵列 (Realtek(R) Audio)", "max_input_channels": 2, "hostapi": 1},
+            {"name": "麦克风 (Steam Streaming Microphone)", "max_input_channels": 2, "hostapi": 1},
+            {"name": "麦克风阵列 (Realtek(R) Audio)", "max_input_channels": 2, "hostapi": 2},
+            {"name": "麦克风 (Steam Streaming Microphone)", "max_input_channels": 2, "hostapi": 2},
+            {"name": "电脑扬声器 (Realtek HD Audio output with HAP)", "max_input_channels": 2, "hostapi": 3},
+            {"name": "立体声混音 (Realtek HD Audio Stereo input)", "max_input_channels": 2, "hostapi": 3},
+            {"name": "Input ()", "max_input_channels": 2, "hostapi": 3},
+        ],
+        query_hostapis=lambda: [
+            {"name": "MME"},
+            {"name": "Windows DirectSound"},
+            {"name": "Windows WASAPI"},
+            {"name": "Windows WDM-KS"},
+        ],
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    assert input_devices(compact=True) == [
+        "麦克风阵列 (Realtek(R) Audio), Windows WASAPI",
+        "麦克风 (Steam Streaming Microphone), Windows WASAPI",
+    ]
 
 
 def test_recorder_falls_back_to_the_default_when_the_chosen_mic_is_gone(monkeypatch):

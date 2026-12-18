@@ -174,6 +174,7 @@ class ToolBox:
         self.elements: list[uia.Element] = []  # the newest list the model was given
         self.last: Screenshot | None = None
         self.relative = False  # the model gives positions from 0 to 1000 instead of in screenshot pixels
+        self.stop_event = None  # optional threading.Event set by Agent so settle/wait wake immediately
 
     def schemas(self) -> list[dict]:
         schemas = RELATIVE_SCHEMAS if self.relative else SCHEMAS
@@ -206,6 +207,17 @@ class ToolBox:
         self.last = self._capture()
         return self.last
 
+    def _sleep(self, seconds: float) -> bool:
+        """Sleep for `seconds`, waking early when stop_event is set. Returns True if stopped."""
+        ev = self.stop_event
+        if ev is not None:
+            if ev.is_set():
+                return True
+            if self.sleep is time.sleep:
+                return ev.wait(seconds)
+        self.sleep(seconds)
+        return bool(ev is not None and ev.is_set())
+
     def settle(self, longest: float, wait_for_change: float = NO_CHANGE) -> Screenshot:
         """Look once the screen has reacted to what was done: QUIET seconds after it stops changing,
         or after `wait_for_change` with no big change at all, and never later than `longest`."""
@@ -213,6 +225,8 @@ class ToolBox:
         start = self.clock()
         changed_at = None
         while True:
+            if self.stop_event is not None and self.stop_event.is_set():
+                return self.last if self.last is not None else self.look()
             shot = self.look()
             now = self.clock()
             if before is not None and changed_share(before, shot.image) >= BIG_CHANGE:
@@ -224,7 +238,8 @@ class ToolBox:
                 settled = now - changed_at >= QUIET
             if settled or now - start >= longest:
                 return shot
-            self.sleep(POLL)
+            if self._sleep(POLL):
+                return shot
 
     def show_target(self, args: dict) -> None:
         """Point at where an action would land, so the user sees it while deciding to allow it."""
@@ -321,7 +336,7 @@ class ToolBox:
             return ToolResult(f"Opened {args['target']}.", acted=True, slow=True)
 
         if name == "wait":
-            self.sleep(min(max(float(args.get("seconds", 1)), 0), 10))
+            self._sleep(min(max(float(args.get("seconds", 1)), 0), 10))
             return ToolResult("Waited.", acted=True)
 
         if name == "screenshot":

@@ -31,6 +31,8 @@ dependencies = [
 [project.optional-dependencies]
 voice = ["sounddevice>=0.4.6", "numpy>=1.24", "faster-whisper>=1.0", "onnx-asr==0.13.0", "sherpa-onnx>=1.10"]
 speak = ["pocket-tts>=4", "sounddevice>=0.4.6", "numpy>=1.24"]  # says captions out loud; brings PyTorch
+local-tts = ["piper-tts>=1.4", "sounddevice>=0.4.6", "numpy>=1.24"]
+edge-tts = ["edge-tts>=7.2", "sounddevice>=0.4.6", "numpy>=1.24"] # requires ffmpeg on PATH
 dev = ["pytest>=8", "numpy>=1.24"]  # the voice tests build audio with numpy
 
 [project.scripts]

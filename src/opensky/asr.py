@@ -86,6 +86,12 @@ CATALOG: dict[str, ASRModelSpec] = {
         hf_repo="csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
         ms_repo="k2-fsa/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
         files=("model.int8.onnx", "tokens.txt"),
+        # Publisher's Git LFS pointer at revision 6a65851692da9706cbddfac66ea9b96ebb1dee21.
+        # The corresponding Xet hash is not the digest of the downloaded bytes.
+        file_checksums={
+            "model.int8.onnx": (239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+            "tokens.txt": (315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+        },
         recommended=True,
     ),
     "paraformer-zh-int8": ASRModelSpec(
@@ -258,11 +264,13 @@ def _sha256_file(path: Path) -> str:
 
 
 def _response_sha256(response: Any) -> str | None:
-    """Extract a 64-hex SHA-256 checksum from response headers when present (e.g. HF X-Linked-ETag)."""
+    """Extract an explicitly advertised file SHA-256, never an opaque HTTP entity tag."""
     headers = getattr(response, "headers", None)
     if headers is None or not hasattr(headers, "get"):
         return None
-    for header in ("X-Checksum-Sha256", "X-Linked-ETag", "ETag"):
+    # HF Xet can expose a 64-hex Xet content identifier as an ETag.
+    # Its format alone does not prove it is the SHA-256 of the file.
+    for header in ("X-Checksum-Sha256",):
         raw = headers.get(header)
         if not raw:
             continue

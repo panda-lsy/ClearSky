@@ -186,3 +186,28 @@ def test_the_answer_becomes_the_last_caption_unless_it_adds_nothing(answer, capt
 def test_a_long_caption_stops_at_the_end_of_a_sentence():
     text = spoken("This is a sentence. " * 100)
     assert len(text) <= MAX_SPOKEN and text.endswith("sentence.")
+
+
+def test_windows_speaker_uses_chinese_and_hush_cancels(monkeypatch):
+    import threading
+    from opensky import speech
+
+    requested = []
+    started = threading.Event()
+    stopped = threading.Event()
+
+    def synth(text, voice, stop):
+        requested.append((text, voice))
+        started.set()
+        if stop.wait(2):
+            stopped.set()
+
+    monkeypatch.setattr(speech.windows_tts, "speak", synth)
+    voice = "windows:zh-CN:Microsoft Huihui Desktop"
+    speaker = speech.Speaker(voice)
+    speaker.say("你好，已完成。")
+    assert started.wait(2)
+    assert requested == [("你好，已完成。", voice)]
+    speaker.hush()
+    assert stopped.wait(2)
+    assert speech.closing_caption("操作已完成。", [], multilingual=True) == "操作已完成。"

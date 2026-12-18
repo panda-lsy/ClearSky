@@ -167,10 +167,10 @@ def test_integrity_verifies_header_sha256_and_falls_back_on_mismatch(monkeypatch
         name = url.rsplit("/", 1)[1]
         if "modelscope.cn" in url and name == "model.int8.onnx":
             # Corrupt mirror returning mismatched bytes for advertised SHA-256.
-            return _FakeResponse(b"corrupted", headers={"X-Linked-ETag": f'"{good_sha}"'})
+            return _FakeResponse(b"corrupted", headers={"X-Checksum-Sha256": f'"{good_sha}"'})
         body = good_weights if name == "model.int8.onnx" else good_tokens
         sha = good_sha if name == "model.int8.onnx" else tokens_sha
-        return _FakeResponse(body, headers={"X-Linked-ETag": f'"{sha}"', "Content-Length": str(len(body))})
+        return _FakeResponse(body, headers={"X-Checksum-Sha256": f'"{sha}"', "Content-Length": str(len(body))})
 
     folder = asr.download_model("sensevoice-small-int8", source="modelscope", opener=opener)
     assert any("modelscope.cn" in u for u in calls)
@@ -225,3 +225,21 @@ def test_integrity_re_downloads_corrupt_existing_file(monkeypatch, tmp_path):
     asr.download_model("sensevoice-small-int8", source="huggingface", opener=_fake_opener(served, calls))
     assert len(calls) == 1 and calls[0].endswith("/model.int8.onnx")
     assert asr.verify_installed("sensevoice-small-int8", check_hash=True)
+
+
+@pytest.fixture(autouse=True)
+def fake_sensevoice_catalog(monkeypatch):
+    """These tests serve synthetic bytes, not the official model artifact."""
+    from dataclasses import replace
+
+    spec = asr.CATALOG["sensevoice-small-int8"]
+    assert spec.file_checksums["model.int8.onnx"] == (
+        239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+    )
+    monkeypatch.setitem(asr.CATALOG, spec.id, replace(spec, file_checksums={}))
+
+
+def test_xet_etag_is_not_file_sha256():
+    xet = "c45ba1d6a13329c4aca1dc118cabdc643ca09cb8192abb979648dd68f9917323"
+    response = _FakeResponse(b"model", headers={"X-Linked-ETag": xet, "ETag": f'"{xet}"'})
+    assert asr._response_sha256(response) is None

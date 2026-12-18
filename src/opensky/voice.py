@@ -8,6 +8,7 @@ Needs the optional extra: pip install "opensky[voice]".
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import logging
 import os
@@ -27,17 +28,38 @@ MAX_SECONDS = 20.0
 LOCAL_MODEL = "base.en"  # tiny.en heard "Open Chrome" as "Open Curl"; base.en got it, measured
 
 
-# Held while OpenSky talks. Restarting the sound system under an open stream crashes the process.
+# Held while ClearSky talks. Restarting the sound system under an open stream crashes the process.
 PLAYING = threading.Lock()
+REFRESH_COOLDOWN = 15.0  # avoid hammering slow Windows PortAudio drivers on reconnect
+_last_init_error: str | None = None
+
+
+def packages_installed() -> bool:
+    """True when numpy and sounddevice are installed (distinct from PortAudio driver init failures)."""
+    return (
+        importlib.util.find_spec("numpy") is not None
+        and importlib.util.find_spec("sounddevice") is not None
+    )
+
+
+def last_init_error() -> str | None:
+    return _last_init_error
 
 
 def available() -> bool:
+    global _last_init_error
     try:
         import numpy  # noqa: F401
         import sounddevice  # noqa: F401
 
+        _last_init_error = None
         return True
-    except Exception:
+    except ImportError:
+        _last_init_error = None
+        return False
+    except Exception as exc:
+        _last_init_error = str(exc) or exc.__class__.__name__
+        logging.getLogger(__name__).warning("voice runtime initialization failed", exc_info=True)
         return False
 
 
@@ -83,7 +105,40 @@ class SilenceDetector:
         self.heard, self.paused, self.quiet_since = False, False, None
 
 
-def input_devices() -> list[str]:
+_HOSTAPI_RANK = {
+    "windows wasapi": 0,
+    "core audio": 0,
+    "alsa": 0,
+    "pipewire": 0,
+    "pulse": 0,
+    "windows directsound": 1,
+    "mme": 2,
+}
+_SKIP_EXACT_MICS = {
+    "microsoft sound mapper - input",
+    "microsoft 声音映射器 - input",
+    "primary sound capture driver",
+    "主声音捕获驱动程序",
+    "input ()",
+}
+_SKIP_MIC_FRAGMENTS = (
+    "output with hap",
+    "stereo mix",
+    "立体声混音",
+    "steam streaming speakers",
+)
+
+
+def _is_noise_device(name: str, api: str) -> bool:
+    low = name.strip().lower()
+    if not low or low in _SKIP_EXACT_MICS:
+        return True
+    if api.strip().lower() == "windows wdm-ks":
+        return True
+    return any(frag in low for frag in _SKIP_MIC_FRAGMENTS)
+
+
+def input_devices(*, compact: bool = False, refresh: bool = False) -> list[str]:
     """Names of the microphones sounddevice can open, each once, in system order.
 
     The same microphone can appear once per host API (MME and WASAPI on
@@ -91,7 +146,35 @@ def input_devices() -> list[str]:
     that matches several devices. Those entries are qualified with their
     host API ("USB headset, MME"), the form sounddevice resolves uniquely;
     a name only one device carries stays bare.
+
+    When compact=True (used by Settings UI), hides redundant Windows WDM-KS
+    kernel endpoints, virtual mappers, and duplicate host API entries for the
+    same physical microphone (preferring WASAPI > DirectSound > MME).
     """
+    if refresh:
+        import json
+        import subprocess
+        import sys
+
+        try:
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"import json; from opensky.voice import input_devices; print(json.dumps(input_devices(compact={bool(compact)!r})))",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                parsed = json.loads(res.stdout.strip().splitlines()[-1])
+                if isinstance(parsed, list):
+                    return [str(item) for item in parsed]
+        except Exception:
+            pass
+
     import sounddevice as sd
 
     devices = [(str(d.get("name") or "").strip(), d.get("hostapi"))
@@ -101,20 +184,59 @@ def input_devices() -> list[str]:
     for name, _ in devices:
         counts[name] = counts.get(name, 0) + 1
     hostapis: list = []
-    if any(count > 1 for count in counts.values()):
+    if compact or any(count > 1 for count in counts.values()):
         try:
             hostapis = list(sd.query_hostapis())
         except Exception:
             hostapis = []  # no way to tell them apart: keep the bare name once
-    names: list[str] = []
-    for name, hostapi in devices:
-        if counts[name] > 1 and isinstance(hostapi, int) and 0 <= hostapi < len(hostapis):
-            api = str(hostapis[hostapi].get("name") or "").strip()
-            if api:
-                name = f"{name}, {api}"
-        if name not in names:
-            names.append(name)
-    return names
+
+    def api_name(hostapi) -> str:
+        if isinstance(hostapi, int) and 0 <= hostapi < len(hostapis):
+            return str(hostapis[hostapi].get("name") or "").strip()
+        return ""
+
+    def qualified(raw_name: str, api: str) -> str:
+        if counts[raw_name] > 1 and api:
+            return f"{raw_name}, {api}"
+        return raw_name
+
+    if not compact:
+        names: list[str] = []
+        for raw_name, hostapi in devices:
+            q = qualified(raw_name, api_name(hostapi))
+            if q not in names:
+                names.append(q)
+        return names
+
+    candidates: list[tuple[int, str, str, str]] = []
+    for raw_name, hostapi in devices:
+        api = api_name(hostapi)
+        if _is_noise_device(raw_name, api):
+            continue
+        rank = _HOSTAPI_RANK.get(api.lower(), 3)
+        candidates.append((rank, raw_name, api, qualified(raw_name, api)))
+
+    if not candidates:
+        return input_devices(compact=False)
+
+    # Prefer higher-priority host APIs (WASAPI > DirectSound > MME) and collapse
+    # exact duplicates as well as 31-char MME-truncated prefixes of longer names.
+    candidates.sort(key=lambda item: item[0])
+    chosen_raws: list[str] = []
+    chosen_names: list[str] = []
+    for _, raw_name, _, q in candidates:
+        norm = " ".join(raw_name.split()).lower()
+        is_dup = any(
+            norm == existing
+            or (len(norm) >= 24 and existing.startswith(norm))
+            or (len(existing) >= 24 and norm.startswith(existing))
+            for existing in chosen_raws
+        )
+        if is_dup or q in chosen_names:
+            continue
+        chosen_raws.append(norm)
+        chosen_names.append(q)
+    return chosen_names
 
 
 class Recorder:
@@ -124,9 +246,10 @@ class Recorder:
         self._stream = None
         self._lock = threading.Lock()
         self._open_lock = threading.Lock()  # opening/closing the stream is one owned operation
+        self._last_refresh = 0.0
         self.version = 0  # goes up whenever the speaker goes on after a pause
         self.heard_at = 0.0  # when sound last came in from the microphone
-        self.deaf: Callable[[], bool] = lambda: False  # true while OpenSky itself is talking
+        self.deaf: Callable[[], bool] = lambda: False  # true while ClearSky itself is talking
 
     @property
     def recording(self) -> bool:
@@ -159,6 +282,9 @@ class Recorder:
                 logging.getLogger(__name__).warning(
                     "microphone %r could not be opened; using the system default", self.microphone, exc_info=True)
                 self._stream = self._open(sd, None, callback)
+            # The driver can take seconds to open; the watchdog must measure
+            # from the completed open, not the time before driver initialization.
+            self.heard_at = time.monotonic()
 
     @staticmethod
     def _open(sd, device: str | None, callback):
@@ -173,7 +299,7 @@ class Recorder:
 
     def microphones(self) -> list[str]:
         self.refresh()  # find microphones plugged in since start-up
-        return input_devices()
+        return input_devices(compact=True)
 
     def _arm(self, on_level, on_done, continuous, on_pause, now: float) -> None:
         self._detector = SilenceDetector()
@@ -215,19 +341,63 @@ class Recorder:
         if self._on_done is not None:
             _later(self._on_done)
 
-    def refresh(self) -> None:
+    def refresh(self, *, force: bool = False) -> None:
         """Forget the list of microphones read at start-up, so one plugged in since is found."""
-        if self._stream is not None or not PLAYING.acquire(blocking=False):
+        now = time.monotonic()
+        if not force and self._last_refresh > 0 and now - self._last_refresh < REFRESH_COOLDOWN:
+            return
+        if not self._open_lock.acquire(blocking=False):
             return
         try:
-            import sounddevice as sd
+            if self._stream is not None or not PLAYING.acquire(blocking=False):
+                return
+            self._last_refresh = now
+            try:
+                import sounddevice as sd
 
-            sd._terminate()
-            sd._initialize()
-        except Exception:
-            logging.getLogger(__name__).warning("could not refresh the microphone list", exc_info=True)
+                sd._terminate()
+                sd._initialize()
+            except Exception:
+                logging.getLogger(__name__).warning("could not refresh the microphone list", exc_info=True)
+            finally:
+                PLAYING.release()
         finally:
-            PLAYING.release()
+            self._open_lock.release()
+
+    def reload_devices(self) -> None:
+        """Re-enumerate PortAudio devices even while listening, then reopen the active stream."""
+        import sounddevice as sd
+
+        with self._open_lock:
+            was_open = self._stream is not None
+            if was_open:
+                stream, self._stream = self._stream, None
+                try:
+                    stream.stop()
+                    stream.close()
+                except Exception:
+                    pass
+            with PLAYING:
+                try:
+                    sd._terminate()
+                    sd._initialize()
+                    self._last_refresh = time.monotonic()
+                except Exception:
+                    logging.getLogger(__name__).warning("could not reload audio devices", exc_info=True)
+            if was_open:
+                callback = lambda indata, *_: self._chunk(indata, time.monotonic())  # noqa: E731
+                try:
+                    self._stream = self._open(sd, self.microphone or None, callback)
+                except Exception:
+                    if not self.microphone:
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "microphone %r could not be opened after reload; using the system default",
+                        self.microphone,
+                        exc_info=True,
+                    )
+                    self._stream = self._open(sd, None, callback)
+                self.heard_at = time.monotonic()
 
     def _peek(self) -> bytes:
         import numpy as np

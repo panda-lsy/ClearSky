@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ClearSky</title>
+    <link rel="stylesheet" href="./src/ui/base.css" />
+    <link rel="stylesheet" href="./src/ui/history.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-logo" alt="" width="34" height="34" />
+          <div class="brand-copy">
+            <h1 class="brand-title" data-i18n="history.title"></h1>
+            <p class="brand-subtitle" data-i18n="history.subtitle"></p>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="tabs" role="tablist">
+            <button
+              type="button"
+              class="tab is-active"
+              role="tab"
+              aria-selected="true"
+              data-tab="timeline"
+            >
+              <span data-i18n="history.tab.timeline"></span>
+              <span class="tab-count" id="timeline-count">0</span>
+            </button>
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              aria-selected="false"
+              data-tab="context"
+            >
+              <span data-i18n="history.tab.context"></span>
+              <span class="tab-count" id="context-count">0</span>
+            </button>
+          </div>
+          <div class="toolbar-actions">
+            <button
+              type="button"
+              class="btn btn--sm"
+              id="refresh-btn"
+              data-i18n="history.refresh"
+            ></button>
+            <button
+              type="button"
+              class="btn btn--sm"
+              id="new-chat-btn"
+              data-i18n="history.newChat"
+            ></button>
+          </div>
+        </div>
+      </header>
+
+      <main class="main" id="main">
+        <div class="banner banner--error" id="error-banner" hidden></div>
+        <div class="loading-state" id="loading-state" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span data-i18n="history.loading"></span>
+        </div>
+        <section class="panel" id="timeline-panel"></section>
+        <section class="panel" id="context-panel" hidden></section>
+      </main>
+    </div>
+    <script type="module" src="./src/ui/history.ts"></script>
+  </body>
+</html>

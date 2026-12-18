@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
     <title>OpenSky beacon</title>
     <style>
       :root {
@@ -13,6 +16,7 @@
       }
       html,
       body {
+        color-scheme: normal;
         margin: 0;
         height: 100%;
         overflow: hidden;
@@ -23,17 +27,39 @@
         --tone: var(--muted);
         all: unset;
         position: absolute;
-        inset: 0;
+        inset: 15px 0 auto;
         margin: auto;
         width: 22px;
         height: 22px;
         border-radius: 50%;
         background: color-mix(in oklch, var(--tone) 80%, transparent);
-        box-shadow: 0 0 0 2px var(--halo), 0 2px 8px oklch(20% 0.04 250 / 0.35);
+        box-shadow:
+          0 0 0 2px var(--halo),
+          0 2px 8px oklch(20% 0.04 250 / 0.35);
         opacity: 0.85;
         cursor: pointer;
-        transition: transform 80ms linear, opacity 160ms ease-out, background-color 160ms ease-out;
+        transition:
+          transform 80ms linear,
+          opacity 160ms ease-out,
+          background-color 160ms ease-out;
         transform: scale(calc(1 + var(--level) * 3));
+      }
+      .voice-hint {
+        display: block;
+        margin: 48px auto 0;
+        max-width: 264px;
+        padding: 7px 10px;
+        border: 0;
+        border-radius: 12px;
+        background: #233142;
+        color: white;
+        font:
+          12px system-ui,
+          sans-serif;
+        cursor: pointer;
+      }
+      .voice-hint[hidden] {
+        display: none;
       }
       .beacon:hover {
         opacity: 1;
@@ -67,7 +93,14 @@
     </style>
   </head>
   <body>
-    <button type="button" class="beacon" data-state="muted" aria-label="OpenSky: open the bar" title="OpenSky"></button>
+    <button
+      type="button"
+      class="beacon"
+      data-state="muted"
+      aria-label="OpenSky: open the bar"
+      title="OpenSky"
+    ></button>
+    <button type="button" class="voice-hint" hidden></button>
     <script type="module" src="/src/ui/beacon.ts"></script>
   </body>
 </html>

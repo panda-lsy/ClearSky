@@ -2,156 +2,651 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:" />
-    <title data-i18n="settings.windowTitle">OpenSky settings</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+    />
+    <title data-i18n="settings.windowTitle">ClearSky settings</title>
   </head>
-  <body class="settings-page">
+  <body class="settings-page" data-loading="true">
     <header class="top">
       <img class="top__logo" alt="" width="32" height="32" />
-      <div>
+      <div class="top__titles">
         <h1 data-i18n="settings.title">Settings</h1>
-        <p class="top__sub" data-i18n="settings.subtitle">Pick the model that drives OpenSky. Keys stay in your Windows credential store.</p>
+        <p class="top__sub" data-i18n="settings.subtitle">
+          Pick the model that drives ClearSky. Keys stay in your Windows
+          credential store.
+        </p>
       </div>
+      <button
+        type="button"
+        class="btn btn--small theme-toggle"
+        id="theme_toggle"
+        data-action="theme-toggle"
+        aria-label="Toggle dark mode"
+      >
+        <span class="theme-toggle__icon" aria-hidden="true">🌙</span>
+        <span class="theme-toggle__label" data-i18n="settings.theme.dark"
+          >Dark</span
+        >
+      </button>
     </header>
 
     <form class="layout" novalidate>
-      <nav class="providers" aria-label="Providers"></nav>
+      <aside class="sidebar">
+        <div class="nav-skeleton" aria-hidden="true">
+          <div class="skel skel--pill"></div>
+          <div class="skel skel--pill"></div>
+          <div class="skel skel--pill"></div>
+          <div class="skel skel--title"></div>
+          <div class="skel skel--row"></div>
+          <div class="skel skel--row"></div>
+          <div class="skel skel--row"></div>
+          <div class="skel skel--title"></div>
+          <div class="skel skel--row"></div>
+          <div class="skel skel--row"></div>
+        </div>
+        <nav class="providers" aria-label="Settings navigation"></nav>
+      </aside>
 
       <section class="detail" aria-live="polite">
-        <h2 class="detail__title"></h2>
-        <p class="detail__lead"></p>
-
-        <div class="plan-only">
-          <div class="status-row">
-            <span class="badge"></span>
-            <a class="detail__install" target="_blank" rel="noreferrer" data-i18n="settings.installLink">How to install</a>
+        <div class="detail-skeleton" aria-hidden="true">
+          <div class="loading-banner">
+            <span class="spinner"></span>
+            <span data-i18n="settings.loading">Loading settings…</span>
           </div>
-          <p class="field__label" data-i18n="settings.signInLabel">Sign in once in a terminal</p>
-          <div class="copy-row">
-            <code class="sign-in"></code>
-            <button type="button" class="btn btn--small" data-action="copy" data-i18n="settings.copy">Copy</button>
-          </div>
+          <div class="skel skel--heading"></div>
+          <div class="skel skel--lead"></div>
+          <div class="skel skel--card"></div>
+          <div class="skel skel--card skel--card-tall"></div>
         </div>
 
-        <label class="field key-only">
-          <span class="field__label" data-i18n="settings.apiKey">API key</span>
-          <input id="api_key" type="password" autocomplete="off" spellcheck="false" />
-          <span class="field__help key-help"></span>
-        </label>
+        <div class="provider-detail" hidden>
+          <h2 class="detail__title"></h2>
+          <p class="detail__lead"></p>
 
-        <label class="field">
-          <span class="field__label" data-i18n="settings.model">Model</span>
-          <div class="model-row">
-            <input id="model" list="models" autocomplete="off" spellcheck="false" />
-            <button type="button" class="btn btn--small no-plan" data-action="fetch" data-i18n="settings.model.fetch">Fetch models</button>
+          <div class="plan-only">
+            <div class="status-row">
+              <span class="badge"></span>
+              <a
+                class="detail__install"
+                target="_blank"
+                rel="noreferrer"
+                data-i18n="settings.installLink"
+                >How to install</a
+              >
+            </div>
+            <p class="field__label" data-i18n="settings.signInLabel">
+              Sign in once in a terminal
+            </p>
+            <div class="copy-row">
+              <code class="sign-in"></code>
+              <button
+                type="button"
+                class="btn btn--small"
+                data-action="copy"
+                data-i18n="settings.copy"
+              >
+                Copy
+              </button>
+            </div>
           </div>
-          <datalist id="models"></datalist>
-        </label>
 
-        <details class="no-plan">
-          <summary data-i18n="settings.customEndpoint">Custom endpoint</summary>
-          <label class="field">
-            <span class="field__label" data-i18n="settings.baseUrl">Base URL</span>
-            <input id="base_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://" />
+          <label class="field key-only">
+            <span class="field__label" data-i18n="settings.apiKey"
+              >API key</span
+            >
+            <input
+              id="api_key"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="field__help key-help"></span>
           </label>
-        </details>
 
-        <h2 class="behaviour" data-i18n="settings.section.language">Language</h2>
-        <label class="field">
-          <span class="field__label" data-i18n="settings.uiLanguage">Interface language</span>
-          <select id="ui_language" class="select">
-            <option value="auto" data-i18n="settings.uiLanguage.auto">Follow system</option>
-            <option value="zh-CN" data-i18n="settings.uiLanguage.zhCN">简体中文</option>
-            <option value="en-US" data-i18n="settings.uiLanguage.enUS">English</option>
-          </select>
-        </label>
+          <label class="field">
+            <span class="field__label" data-i18n="settings.model">Model</span>
+            <div class="model-row">
+              <input
+                id="model"
+                list="models"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                class="btn btn--small no-plan"
+                data-action="fetch"
+                data-i18n="settings.model.fetch"
+              >
+                Fetch models
+              </button>
+              <button
+                type="button"
+                class="btn btn--small"
+                data-action="test-model"
+                data-i18n="settings.model.test"
+              >
+                Test latency
+              </button>
+            </div>
+            <div id="model_test_result" class="model-test-result" hidden></div>
+            <datalist id="models"></datalist>
+          </label>
 
-        <h2 class="behaviour" data-i18n="settings.section.asr">Speech recognition</h2>
-        <label class="field">
-          <span class="field__label" data-i18n="settings.asr.model">Speech model</span>
-          <select id="speech_model" class="select"></select>
-        </label>
-        <div class="asr-row">
-          <span class="badge badge--off" id="asr_status"></span>
-          <div class="asr-actions">
-            <button type="button" class="btn btn--small" id="asr_download" data-action="asr-download" data-i18n="settings.asr.download">Download model</button>
-            <button type="button" class="btn btn--small" id="asr_cancel" data-action="asr-cancel" data-i18n="settings.asr.cancel" hidden>Cancel</button>
-            <button type="button" class="btn btn--small btn--danger" id="asr_delete" data-action="asr-delete" data-i18n="settings.asr.delete" hidden>Delete model</button>
+          <details class="no-plan">
+            <summary data-i18n="settings.customEndpoint">
+              Custom endpoint
+            </summary>
+            <label class="field">
+              <span class="field__label" data-i18n="settings.baseUrl"
+                >Base URL</span
+              >
+              <input
+                id="base_url"
+                type="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://"
+              />
+            </label>
+          </details>
+        </div>
+
+        <div class="asr-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.section.asr">
+            Speech recognition
+          </h2>
+          <div class="card-panel">
+            <label class="field">
+              <span class="field__label" data-i18n="settings.asr.model"
+                >Speech model</span
+              >
+              <select id="speech_model" class="select"></select>
+            </label>
+            <div class="asr-row">
+              <span class="badge badge--off" id="asr_status"></span>
+              <div class="asr-actions">
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  id="asr_download"
+                  data-action="asr-download"
+                  data-i18n="settings.asr.download"
+                >
+                  Download model
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  id="asr_cancel"
+                  data-action="asr-cancel"
+                  data-i18n="settings.asr.cancel"
+                  hidden
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--small btn--danger"
+                  id="asr_delete"
+                  data-action="asr-delete"
+                  data-i18n="settings.asr.delete"
+                  hidden
+                >
+                  Delete model
+                </button>
+              </div>
+            </div>
+            <div class="asr-progress" id="asr_progress" hidden>
+              <div class="asr-progress__bar">
+                <div class="asr-progress__fill" id="asr_progress_fill"></div>
+              </div>
+              <p
+                class="field__help asr-progress__text"
+                id="asr_progress_text"
+              ></p>
+            </div>
+            <div class="asr-grid">
+              <label class="field">
+                <span class="field__label" data-i18n="settings.asr.source"
+                  >Download source</span
+                >
+                <select id="asr_source" class="select">
+                  <option
+                    value="modelscope"
+                    data-i18n="settings.asr.source.modelscope"
+                  >
+                    ModelScope (recommended in China)
+                  </option>
+                  <option
+                    value="hf_mirror"
+                    data-i18n="settings.asr.source.hf_mirror"
+                  >
+                    HF-Mirror
+                  </option>
+                  <option
+                    value="huggingface"
+                    data-i18n="settings.asr.source.huggingface"
+                  >
+                    HuggingFace
+                  </option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field__label" data-i18n="settings.asr.language"
+                  >Recognition language</span
+                >
+                <select id="asr_language" class="select">
+                  <option value="auto" data-i18n="settings.asr.lang.auto">
+                    Auto detect
+                  </option>
+                  <option value="zh" data-i18n="settings.asr.lang.zh">
+                    Chinese
+                  </option>
+                  <option value="en" data-i18n="settings.asr.lang.en">
+                    English
+                  </option>
+                  <option value="yue" data-i18n="settings.asr.lang.yue">
+                    Cantonese
+                  </option>
+                  <option value="ja" data-i18n="settings.asr.lang.ja">
+                    Japanese
+                  </option>
+                  <option value="ko" data-i18n="settings.asr.lang.ko">
+                    Korean
+                  </option>
+                </select>
+              </label>
+            </div>
+            <label class="field" id="asr_custom_field" hidden>
+              <span class="field__label" data-i18n="settings.asr.customRepo"
+                >Custom repo or local folder</span
+              >
+              <input
+                id="asr_custom_repo"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                data-i18n-placeholder="settings.asr.customRepoPlaceholder"
+              />
+            </label>
+            <label class="check"
+              ><input id="auto_download_asr" type="checkbox" />
+              <span data-i18n="settings.asr.autoDownload"
+                >Automatically download missing speech model on startup</span
+              ></label
+            >
           </div>
-        </div>
-        <div class="asr-progress" id="asr_progress" hidden>
-          <div class="asr-progress__bar"><div class="asr-progress__fill" id="asr_progress_fill"></div></div>
-          <p class="field__help asr-progress__text" id="asr_progress_text"></p>
-        </div>
-        <div class="asr-grid">
-          <label class="field">
-            <span class="field__label" data-i18n="settings.asr.source">Download source</span>
-            <select id="asr_source" class="select">
-              <option value="modelscope" data-i18n="settings.asr.source.modelscope">ModelScope (recommended in China)</option>
-              <option value="hf_mirror" data-i18n="settings.asr.source.hf_mirror">HF-Mirror</option>
-              <option value="huggingface" data-i18n="settings.asr.source.huggingface">HuggingFace</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field__label" data-i18n="settings.asr.language">Recognition language</span>
-            <select id="asr_language" class="select">
-              <option value="auto" data-i18n="settings.asr.lang.auto">Auto detect</option>
-              <option value="zh" data-i18n="settings.asr.lang.zh">Chinese</option>
-              <option value="en" data-i18n="settings.asr.lang.en">English</option>
-              <option value="yue" data-i18n="settings.asr.lang.yue">Cantonese</option>
-              <option value="ja" data-i18n="settings.asr.lang.ja">Japanese</option>
-              <option value="ko" data-i18n="settings.asr.lang.ko">Korean</option>
-            </select>
-          </label>
-        </div>
-        <label class="field" id="asr_custom_field" hidden>
-          <span class="field__label" data-i18n="settings.asr.customRepo">Custom repo or local folder</span>
-          <input id="asr_custom_repo" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="settings.asr.customRepoPlaceholder" />
-        </label>
-        <label class="check"><input id="auto_download_asr" type="checkbox" /> <span data-i18n="settings.asr.autoDownload">Automatically download missing speech model on startup</span></label>
 
-        <h2 class="behaviour" data-i18n="settings.section.behaviour">While it works</h2>
-        <label class="field">
-          <span class="field__label"><span data-i18n="settings.cursorSpeed">Cursor speed</span> <output id="speed_out"></output></span>
-          <input id="mouse_speed" type="range" min="0" max="1" step="0.05" />
-        </label>
-        <label class="check"><input id="confirm_all_actions" type="checkbox" /> <span data-i18n="settings.confirmAll">Ask before every click and keystroke</span></label>
-        <label class="check"><input id="grab_selection" type="checkbox" /> <span data-i18n="settings.grabSelection">Send selected text along with the task</span></label>
-        <label class="check"><input id="wake_word" type="checkbox" /> <span data-i18n="settings.wakeWord">Only start a task when I say “Sky” first</span></label>
-        <label class="field">
-          <span class="field__label" data-i18n="settings.microphone">Microphone</span>
-          <select id="microphone" class="select"></select>
-          <span class="field__help" data-i18n="settings.microphone.help">Empty means your system default. If the chosen microphone is unplugged, OpenSky falls back to the default.</span>
-        </label>
-        <label class="field">
-          <span class="field__label" data-i18n="settings.hotkey">Shortcut that opens the bar</span>
-          <input id="hotkey" class="shortcut" readonly autocomplete="off" />
-          <span class="field__help" data-i18n="settings.hotkey.help">Click the box, then press the keys you want. Press it again, or Esc twice, to stop a task. Use your mouse or keyboard and OpenSky pauses until you are done.</span>
-        </label>
+          <details class="card-section" open>
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.microphone"
+            >
+              Microphone
+            </summary>
+            <div class="card-section__body">
+              <label class="field">
+                <div class="model-row">
+                  <select id="microphone" class="select"></select>
+                  <button
+                    type="button"
+                    class="btn btn--small"
+                    id="refresh_microphones"
+                    data-action="refresh-microphones"
+                    data-i18n="settings.microphone.refresh"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <span class="field__help" data-i18n="settings.microphone.help"
+                  >Empty means your system default. If the chosen microphone is
+                  unplugged, ClearSky falls back to the default.</span
+                >
+              </label>
+            </div>
+          </details>
 
-        <h2 class="behaviour" data-i18n="settings.section.voice">Voice</h2>
-        <label class="check"><input id="speak_captions" type="checkbox" /> <span data-i18n="settings.speakCaptions">Say captions out loud</span></label>
-        <p class="field__help" id="speak_missing" hidden data-i18n="settings.speakMissing">Install the voice first: pip install "opensky[speak]", then restart OpenSky.</p>
-        <fieldset class="voices">
-          <legend class="field__label" data-i18n="settings.voicesLegend">Click a name to hear it</legend>
-          <div class="voices__list"></div>
-        </fieldset>
+          <details class="card-section" open>
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.voiceprint.section"
+            >
+              Voiceprint (saved locally)
+            </summary>
+            <div class="card-section__body">
+              <label class="check"
+                ><input id="voiceprint_enabled" type="checkbox" />
+                <span data-i18n="settings.voiceprint.enable"
+                  >Only respond to my voice (local voiceprint
+                  verification)</span
+                ></label
+              >
+              <div class="asr-row">
+                <span class="badge badge--off" id="voiceprint_status"></span>
+                <div class="asr-actions">
+                  <button
+                    type="button"
+                    class="btn btn--small"
+                    id="voiceprint_enroll"
+                    data-action="voiceprint-enroll"
+                    data-i18n="settings.voiceprint.enroll"
+                  >
+                    Record voice sample
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--small"
+                    id="voiceprint_cancel"
+                    data-action="voiceprint-cancel"
+                    data-i18n="settings.voiceprint.cancel"
+                    hidden
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--small btn--danger"
+                    id="voiceprint_clear"
+                    data-action="voiceprint-clear"
+                    data-i18n="settings.voiceprint.clear"
+                    hidden
+                  >
+                    Clear voiceprint
+                  </button>
+                </div>
+              </div>
+              <label class="field">
+                <span class="field__label"
+                  ><span data-i18n="settings.voiceprint.threshold"
+                    >Match strictness</span
+                  >
+                  <output id="voiceprint_threshold_out"></output
+                ></span>
+                <input
+                  id="voiceprint_threshold"
+                  type="range"
+                  min="0.4"
+                  max="0.9"
+                  step="0.05"
+                />
+                <span class="field__help" data-i18n="settings.voiceprint.help"
+                  >Voiceprints are stored as compact numeric vectors in
+                  ~/.opensky/voiceprint.json (never raw audio, never
+                  uploaded).</span
+                >
+              </label>
+            </div>
+          </details>
+        </div>
 
-        <h2 class="behaviour" data-i18n="settings.section.instructions">Your instructions</h2>
-        <label class="field">
-          <span class="field__label" data-i18n="settings.instructionsLabel">Rules OpenSky follows on every task</span>
-          <textarea id="instructions" rows="4" maxlength="4000" spellcheck="true" data-i18n-placeholder="settings.instructionsPlaceholder" placeholder="For example: answer in Chinese. Use Chrome for anything on the web."></textarea>
-        </label>
-        <div class="memory">
-          <span class="field__help" data-i18n="settings.memoryHelp">OpenSky remembers the conversation until you start a new one.</span>
-          <button type="button" class="btn btn--small" data-action="forget" data-i18n="settings.forget">Forget the conversation</button>
+        <div class="tts-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.tts">
+            Text to speech (TTS)
+          </h2>
+          <div class="card-panel">
+            <label class="check"
+              ><input id="speak_captions" type="checkbox" />
+              <span data-i18n="settings.speakCaptions"
+                >Say captions out loud</span
+              ></label
+            >
+            <p id="tts_status" class="field__help"></p>
+            <p
+              class="field__help"
+              id="speak_missing"
+              hidden
+              data-i18n="settings.speakMissing"
+            >
+              Install the voice first: pip install "opensky[speak]", then
+              restart ClearSky.
+            </p>
+          </div>
+
+          <details class="card-section" open>
+            <summary class="card-section__summary" id="tts_packs_heading">
+              Downloadable offline TTS models
+            </summary>
+            <div class="card-section__body">
+              <div id="tts_packs" class="tts-pack-list"></div>
+              <p id="tts_progress" class="field__help" aria-live="polite"></p>
+            </div>
+          </details>
+
+          <details class="card-section" open>
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.voicesLegend"
+            >
+              Click a name to hear it
+            </summary>
+            <div class="card-section__body">
+              <label id="edge_tts_consent_row" class="check" hidden>
+                <input id="edge_tts_consent" type="checkbox" />
+                <span id="edge_tts_consent_text"
+                  >Allow enabled Edge TTS to send caption text to
+                  Microsoft.</span
+                >
+              </label>
+              <fieldset class="voices">
+                <div class="voices__list"></div>
+              </fieldset>
+              <div class="asr-actions tts-preview-row">
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  data-action="tts-preview"
+                  disabled
+                >
+                  Preview selected voice
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  data-action="tts-stop"
+                  disabled
+                >
+                  Stop preview
+                </button>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="general-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.general">
+            General
+          </h2>
+
+          <details class="card-section" open>
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.section.language"
+            >
+              Language &amp; appearance
+            </summary>
+            <div class="card-section__body">
+              <div class="asr-grid">
+                <label class="field">
+                  <span class="field__label" data-i18n="settings.uiLanguage"
+                    >Interface language</span
+                  >
+                  <select id="ui_language" class="select">
+                    <option value="auto" data-i18n="settings.uiLanguage.auto">
+                      Follow system
+                    </option>
+                    <option value="zh-CN" data-i18n="settings.uiLanguage.zhCN">
+                      简体中文
+                    </option>
+                    <option value="en-US" data-i18n="settings.uiLanguage.enUS">
+                      English
+                    </option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field__label" data-i18n="settings.theme"
+                    >Color theme</span
+                  >
+                  <select id="ui_theme" class="select">
+                    <option value="auto" data-i18n="settings.theme.auto">
+                      Follow system
+                    </option>
+                    <option value="light" data-i18n="settings.theme.light">
+                      Light
+                    </option>
+                    <option value="dark" data-i18n="settings.theme.dark">
+                      Dark
+                    </option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <details class="card-section" open>
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.section.behaviour"
+            >
+              While it works
+            </summary>
+            <div class="card-section__body">
+              <label class="field">
+                <span class="field__label"
+                  ><span data-i18n="settings.cursorSpeed">Cursor speed</span>
+                  <output id="speed_out"></output
+                ></span>
+                <input
+                  id="mouse_speed"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                />
+              </label>
+              <label class="check"
+                ><input id="confirm_all_actions" type="checkbox" />
+                <span data-i18n="settings.confirmAll"
+                  >Ask before every click and keystroke</span
+                ></label
+              >
+              <label class="check"
+                ><input id="grab_selection" type="checkbox" />
+                <span data-i18n="settings.grabSelection"
+                  >Send selected text along with the task</span
+                ></label
+              >
+              <label class="check"
+                ><input id="wake_word" type="checkbox" />
+                <span data-i18n="settings.wakeWord"
+                  >Only start a task when I say the wake name first</span
+                ></label
+              >
+              <label class="field">
+                <span class="field__label" data-i18n="settings.wakeNames"
+                  >Custom wake names (aliases)</span
+                >
+                <input
+                  id="wake_names"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-i18n-placeholder="settings.wakeNames.placeholder"
+                />
+                <span class="field__help" data-i18n="settings.wakeNames.help"
+                  >Call ClearSky by any of these names in addition to “ClearSky”
+                  / “Sky” / “晴空” / “小天”.</span
+                >
+              </label>
+              <label class="field">
+                <span class="field__label" data-i18n="settings.hotkey"
+                  >Shortcut that opens the bar</span
+                >
+                <input
+                  id="hotkey"
+                  class="shortcut"
+                  readonly
+                  autocomplete="off"
+                />
+                <span class="field__help" data-i18n="settings.hotkey.help"
+                  >Click the box, then press the keys you want. Press it again,
+                  or Esc twice, to stop a task. Use your mouse or keyboard and
+                  ClearSky pauses until you are done.</span
+                >
+              </label>
+            </div>
+          </details>
+
+          <details class="card-section">
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.section.instructions"
+            >
+              Your instructions
+            </summary>
+            <div class="card-section__body">
+              <label class="field">
+                <span
+                  class="field__label"
+                  data-i18n="settings.instructionsLabel"
+                  >Rules ClearSky follows on every task</span
+                >
+                <textarea
+                  id="instructions"
+                  rows="4"
+                  maxlength="4000"
+                  spellcheck="true"
+                  data-i18n-placeholder="settings.instructionsPlaceholder"
+                  placeholder="For example: answer in Chinese. Use Chrome for anything on the web."
+                ></textarea>
+              </label>
+              <div class="memory">
+                <span class="field__help" data-i18n="settings.memoryHelp"
+                  >OpenSky remembers the conversation until you start a new
+                  one.</span
+                >
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  data-action="forget"
+                  data-i18n="settings.forget"
+                >
+                  Forget the conversation
+                </button>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
       <footer class="actions">
         <p class="message" role="status"></p>
-        <button type="button" class="btn" data-action="close" data-i18n="settings.close">Close</button>
-        <button type="submit" class="btn btn--primary" data-i18n="settings.save">Save</button>
+        <button
+          type="button"
+          class="btn"
+          data-action="close"
+          data-i18n="settings.close"
+        >
+          Close
+        </button>
+        <button
+          type="button"
+          class="btn"
+          data-action="retry"
+          data-i18n="settings.retry"
+          hidden
+        >
+          Retry
+        </button>
+        <button
+          type="submit"
+          class="btn btn--primary"
+          data-i18n="settings.save"
+        >
+          Save
+        </button>
       </footer>
     </form>
     <script type="module" src="/src/ui/settings.ts"></script>

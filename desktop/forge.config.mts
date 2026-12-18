@@ -15,7 +15,10 @@ const config: ForgeConfig = {
     name: 'OpenSky',
     executableName: 'opensky',
     icon: './assets/icon',
-    extendInfo: { NSMicrophoneUsageDescription: 'OpenSky listens for spoken commands when the microphone is enabled.' },
+    extendInfo: {
+      NSMicrophoneUsageDescription:
+        'OpenSky listens for spoken commands when the microphone is enabled.',
+    },
     // Packaging changes Electron's fuses and Info.plist, so local macOS builds need a new signature.
     osxSign: {
       identity: '-',
@@ -33,15 +36,24 @@ const config: ForgeConfig = {
       name: 'OpenSky',
       setupExe: 'OpenSkySetup.exe',
       setupIcon: './assets/icon.ico',
-      iconUrl: 'https://raw.githubusercontent.com/Abhishek764/opensky/main/packaging/opensky.ico',
+      iconUrl:
+        'https://raw.githubusercontent.com/Abhishek764/opensky/main/packaging/opensky.ico',
     }),
     new MakerZIP({}, ['win32']),
   ],
   plugins: [
     new VitePlugin({
       build: [
-        { entry: 'src/main.ts', config: 'vite.main.config.mts', target: 'main' },
-        { entry: 'src/preload.ts', config: 'vite.preload.config.mts', target: 'preload' },
+        {
+          entry: 'src/main.ts',
+          config: 'vite.main.config.mts',
+          target: 'main',
+        },
+        {
+          entry: 'src/preload.ts',
+          config: 'vite.preload.config.mts',
+          target: 'preload',
+        },
       ],
       renderer: [{ name: 'main_window', config: 'vite.renderer.config.mts' }],
     }),

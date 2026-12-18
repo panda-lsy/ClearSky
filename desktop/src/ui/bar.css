@@ -1,6 +1,7 @@
 html,
 body.bar-page {
-  background: transparent;
+  color-scheme: normal;
+  background: transparent !important;
   overflow: hidden;
   user-select: none;
 }
@@ -21,7 +22,7 @@ body.bar-page {
   background: var(--card);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card), var(--edge-light);
-  border: 1px solid oklch(88% 0.012 230 / 0.8);
+  border: 1px solid var(--card-border);
   overflow: hidden;
   animation: rise var(--dur-short) var(--ease-out);
 }
@@ -79,7 +80,7 @@ body.bar-page {
 }
 
 .mic:hover {
-  background: oklch(90% 0.045 225);
+  background: var(--mic-hover);
 }
 
 .mic:active {
@@ -107,8 +108,6 @@ body.bar-page {
 .bar[data-listening='true'] .mic::before {
   opacity: 0.45;
 }
-
-
 
 .icon-btn {
   display: grid;
@@ -256,8 +255,9 @@ body.bar-page {
   height: 48px;
   padding: 0 6px 0 12px;
   border-radius: var(--radius-pill);
+  border: 1px solid oklch(100% 0 0 / 0.12);
   background: oklch(21% 0.04 250 / 0.94);
-  color: var(--accent-ink);
+  color: var(--night-ink);
   box-shadow: 0 12px 28px -10px oklch(15% 0.04 250 / 0.55);
   font-size: 14px;
   animation: rise var(--dur-short) var(--ease-out);
@@ -268,7 +268,13 @@ body.bar-page {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: conic-gradient(from 0deg, oklch(80% 0.1 220), oklch(62% 0.15 240), oklch(92% 0.05 200), oklch(80% 0.1 220));
+  background: conic-gradient(
+    from 0deg,
+    oklch(80% 0.1 220),
+    oklch(62% 0.15 240),
+    oklch(92% 0.05 200),
+    oklch(80% 0.1 220)
+  );
   animation: spin 1.6s linear infinite;
 }
 
@@ -285,7 +291,7 @@ body.bar-page {
   width: 32px;
   height: 32px;
   background: oklch(30% 0.04 250);
-  color: var(--accent-ink);
+  color: var(--night-ink);
 }
 
 .mic--small:hover {
@@ -324,7 +330,7 @@ body.bar-page {
 }
 
 .bar[data-mode='working'] {
-  padding: 12px;
+  padding: 14px;
 }
 
 .bar[data-mode='working'] .card {

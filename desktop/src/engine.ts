@@ -33,8 +33,14 @@ export function engineCommand(): Command {
     return { file, args: ['engine'] };
   }
   const repo = path.resolve(app.getAppPath(), '..');
-  const venvPython = windows ? path.join('Scripts', 'python.exe') : path.join('bin', 'python');
-  return { file: python || path.join(repo, '.venv', venvPython), args: ['-m', 'opensky', 'engine'], cwd: repo };
+  const venvPython = windows
+    ? path.join('Scripts', 'python.exe')
+    : path.join('bin', 'python');
+  return {
+    file: python || path.join(repo, '.venv', venvPython),
+    args: ['-m', 'opensky', 'engine'],
+    cwd: repo,
+  };
 }
 
 export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
@@ -43,6 +49,7 @@ export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
   private pending = new Map<number, Pending>();
   private quitting = false;
   private restartDelay = 500;
+  private recentStderr: string[] = [];
 
   constructor(private readonly command: Command) {
     super();
@@ -53,7 +60,12 @@ export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
     // Finder launches with a short PATH and the engine needs to find provider CLIs.
     const enginePath =
       process.platform === 'darwin'
-        ? [process.env.PATH, path.join(app.getPath('home'), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+        ? [
+            process.env.PATH,
+            path.join(app.getPath('home'), '.local', 'bin'),
+            '/opt/homebrew/bin',
+            '/usr/local/bin',
+          ]
             .filter(Boolean)
             .join(path.delimiter)
         : process.env.PATH;
@@ -70,9 +82,24 @@ export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
       },
     });
     this.proc = proc;
-    readline.createInterface({ input: proc.stdout! }).on('line', (line) => this.receive(line));
-    readline.createInterface({ input: proc.stderr! }).on('line', (line) => console.error(`[engine] ${line}`));
-    proc.on('error', (error) => this.emit('event', { type: 'error', text: `Could not start the engine: ${error.message}` }));
+    this.recentStderr = [];
+    readline
+      .createInterface({ input: proc.stdout! })
+      .on('line', (line) => this.receive(line));
+    readline.createInterface({ input: proc.stderr! }).on('line', (line) => {
+      console.error(`[engine] ${line}`);
+      const trimmed = line.trim();
+      if (trimmed) {
+        this.recentStderr.push(trimmed);
+        if (this.recentStderr.length > 6) this.recentStderr.shift();
+      }
+    });
+    proc.on('error', (error) =>
+      this.emit('event', {
+        type: 'error',
+        text: `Could not start the engine: ${error.message}`,
+      }),
+    );
     proc.on('exit', (code) => this.exited(proc, code));
   }
 
@@ -84,7 +111,11 @@ export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
         reject(new Error(`The engine did not answer ${type}`));
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(id, { resolve, reject, timer });
-      this.write({ ...payload, type, id });
+      if (!this.write({ ...payload, type, id })) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(new Error('The engine is not running yet'));
+      }
     });
   }
 
@@ -100,13 +131,14 @@ export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
     setTimeout(() => proc.exitCode === null && proc.kill(), 2000).unref();
   }
 
-  private write(message: Record<string, unknown>): void {
+  private write(message: Record<string, unknown>): boolean {
     const stdin = this.proc?.stdin;
     if (!stdin?.writable) {
       this.emit('event', { type: 'error', text: 'The engine is not running' });
-      return;
+      return false;
     }
     stdin.write(JSON.stringify(message) + '\n');
+    return true;
   }
 
   private receive(line: string): void {
@@ -139,7 +171,13 @@ export class Engine extends EventEmitter<{ event: [EngineEvent] }> {
     }
     this.pending.clear();
     if (this.quitting) return;
-    this.emit('event', { type: 'error', text: `The engine stopped (code ${code}); restarting` });
+    const detail = this.recentStderr.at(-1);
+    this.emit('event', {
+      type: 'error',
+      text: detail
+        ? `The engine stopped (code ${code}): ${detail}`
+        : `The engine stopped (code ${code}); restarting`,
+    });
     this.emit('event', { type: 'working', on: false });
     setTimeout(() => this.start(), this.restartDelay);
     this.restartDelay = Math.min(this.restartDelay * 2, MAX_RESTART_DELAY_MS);

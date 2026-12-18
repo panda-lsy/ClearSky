@@ -20,13 +20,19 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, '..');
 const repo = path.resolve(desktop, '..');
 const pages = path.join(desktop, '.vite', 'renderer', 'main_window');
-const out = path.resolve(process.argv.at(-1)?.endsWith('captures') ? process.argv.at(-1) : path.join(repo, 'site', 'public', 'captures'));
+const out = path.resolve(
+  process.argv.at(-1)?.endsWith('captures')
+    ? process.argv.at(-1)
+    : path.join(repo, 'site', 'public', 'captures'),
+);
 
 app.commandLine.appendSwitch('force-device-scale-factor', String(SCALE));
 
 /** What the settings page asks the engine for: the real provider list, as on a fresh install with OpenAI picked. */
 function settingsFixture() {
-  const python = process.env.OPENSKY_PYTHON || path.join(repo, '.venv', 'Scripts', 'python.exe');
+  const python =
+    process.env.OPENSKY_PYTHON ||
+    path.join(repo, '.venv', 'Scripts', 'python.exe');
   const code = [
     'import json',
     'from opensky import bridges, engine, secrets',
@@ -38,7 +44,9 @@ function settingsFixture() {
     '                  "can_speak": False, "voices": list(engine.VOICES),',
     '                  "providers": engine.providers(), "ready": False}))',
   ].join('\n');
-  return JSON.parse(execFileSync(python, ['-c', code], { cwd: repo, encoding: 'utf8' }));
+  return JSON.parse(
+    execFileSync(python, ['-c', code], { cwd: repo, encoding: 'utf8' }),
+  );
 }
 
 const preload = path.join(os.tmpdir(), 'opensky-capture-preload.cjs');
@@ -58,7 +66,10 @@ const BAR = [
   {
     name: 'bar-ask',
     selector: '.card',
-    events: [{ type: 'recording', on: true }, { type: 'transcript', text: 'Where do I paste my API key?' }],
+    events: [
+      { type: 'recording', on: true },
+      { type: 'transcript', text: 'Where do I paste my API key?' },
+    ],
   },
   {
     name: 'bar-running',
@@ -77,7 +88,10 @@ const BAR = [
       { type: 'transcript', text: "Reply to Alex that I'll be there at 3" },
       { type: 'working', on: true },
       { type: 'tool', text: 'Writing the reply to Alex' },
-      { type: 'confirm', text: 'press(element=12) on button "Send" — sends the email to Alex' },
+      {
+        type: 'confirm',
+        text: 'press(element=12) on button "Send" — sends the email to Alex',
+      },
     ],
   },
   {
@@ -88,7 +102,11 @@ const BAR = [
       { type: 'transcript', text: 'Connect me to the home Wi-Fi' },
       { type: 'working', on: true },
       { type: 'tool', text: 'Opening Wi-Fi settings' },
-      { type: 'finished', answer: "Done. Wi-Fi settings are open and you're connected to Home-5G." },
+      {
+        type: 'finished',
+        answer:
+          "Done. Wi-Fi settings are open and you're connected to Home-5G.",
+      },
     ],
   },
   {
@@ -99,7 +117,11 @@ const BAR = [
       { type: 'transcript', text: 'Sort my Downloads folder' },
       { type: 'working', on: true },
       { type: 'tool', text: 'Moving 214 files into folders' },
-      { type: 'finished', answer: 'Done. 214 files moved into Documents, Images, Installers and Archives.' },
+      {
+        type: 'finished',
+        answer:
+          'Done. 214 files moved into Documents, Images, Installers and Archives.',
+      },
     ],
   },
 ];
@@ -125,7 +147,9 @@ function window(width, height, transparent) {
 
 async function load(win, page) {
   await win.loadFile(path.join(pages, `${page}.html`));
-  await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
+  await win.webContents.executeJavaScript(
+    'document.fonts.ready.then(() => true)',
+  );
 }
 
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -139,20 +163,29 @@ async function rect(win, selector) {
 
 async function save(win, name, area) {
   await settle(400); // fonts, layout and transitions
-  const image = await win.webContents.capturePage({ x: area.x, y: area.y, width: area.w, height: area.h });
+  const image = await win.webContents.capturePage({
+    x: area.x,
+    y: area.y,
+    width: area.w,
+    height: area.h,
+  });
   fs.writeFileSync(path.join(out, `${name}.png`), image.toPNG());
   const size = image.getSize();
-  console.log(`${name}.png  ${size.width}x${size.height} (${area.w}x${area.h} CSS px)`);
+  console.log(
+    `${name}.png  ${size.width}x${size.height} (${area.w}x${area.h} CSS px)`,
+  );
 }
 
 async function main() {
-  if (!fs.existsSync(path.join(pages, 'bar.html'))) throw new Error(`build the pages first: ${pages} is missing`);
+  if (!fs.existsSync(path.join(pages, 'bar.html')))
+    throw new Error(`build the pages first: ${pages} is missing`);
   const settings = settingsFixture();
   ipcMain.handle('capture:request', (_event, type) => {
     if (type === 'hello') return { listening: true, ready: true };
     if (type === 'settings.get') return settings;
     if (type === 'models.list') return [];
-    if (type === 'microphones.list') return ['USB headset', 'Laptop microphone'];
+    if (type === 'microphones.list')
+      return ['USB headset', 'Laptop microphone'];
     return {};
   });
   const manifest = {};
@@ -165,7 +198,8 @@ async function main() {
       win.webContents.send('capture:event', event);
       await settle(60);
     }
-    if (scene.selector === '.pill') win.setContentSize(PILL_SIZE.width, PILL_SIZE.height); // the app's working pill window
+    if (scene.selector === '.pill')
+      win.setContentSize(PILL_SIZE.width, PILL_SIZE.height); // the app's working pill window
     await settle(500); // the bar's entrance animation
     const area = await rect(win, scene.selector);
     await save(win, scene.name, area);
@@ -186,14 +220,20 @@ async function main() {
   };
   win.destroy();
 
-  fs.writeFileSync(path.join(out, 'captures.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  fs.writeFileSync(
+    path.join(out, 'captures.json'),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
   console.log(`captures.json written to ${out}`);
 }
 
-app.whenReady().then(main).then(
-  () => app.exit(0),
-  (error) => {
-    console.error(error);
-    app.exit(1);
-  },
-);
+app
+  .whenReady()
+  .then(main)
+  .then(
+    () => app.exit(0),
+    (error) => {
+      console.error(error);
+      app.exit(1);
+    },
+  );

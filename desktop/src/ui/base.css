@@ -16,6 +16,7 @@
   --success: oklch(50% 0.12 150);
   --warn-soft: oklch(95.5% 0.045 85);
   --night: oklch(21% 0.04 250);
+  --night-ink: oklch(97% 0.006 240);
   --font-display: 'Funnel Display', ui-sans-serif, system-ui, sans-serif;
   --font-body: 'Funnel Sans', ui-sans-serif, system-ui, sans-serif;
   --radius-card: 22px;
@@ -24,8 +25,53 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-micro: 120ms;
   --dur-short: 220ms;
-  --shadow-card: 0 22px 48px -22px oklch(40% 0.09 230 / 0.45), 0 2px 6px -2px oklch(30% 0.05 230 / 0.18);
-  --edge-light: inset 0 1px 0 oklch(100% 0 0 / 0.9), inset 0 0 0 1px oklch(100% 0 0 / 0.55);
+  --badge-ok-bg: oklch(94% 0.04 150);
+  --card-border: oklch(88% 0.012 230 / 0.8);
+  --mic-hover: oklch(90% 0.045 225);
+  --skeleton-base: oklch(92% 0.012 85);
+  --skeleton-shine: oklch(97% 0.008 85);
+  --shadow-card:
+    0 22px 48px -22px oklch(40% 0.09 230 / 0.45),
+    0 2px 6px -2px oklch(30% 0.05 230 / 0.18);
+  --edge-light:
+    inset 0 1px 0 oklch(100% 0 0 / 0.9), inset 0 0 0 1px oklch(100% 0 0 / 0.55);
+}
+
+:root[data-theme='dark']:not(:has(body.bar-page)) {
+  color-scheme: dark;
+}
+
+:root[data-theme='dark'] {
+  --paper: oklch(18% 0.016 255);
+  --paper-2: oklch(15% 0.015 255);
+  --paper-3: oklch(23% 0.018 255);
+  --card: oklch(21% 0.018 255);
+  --ink: oklch(93% 0.01 250);
+  --ink-2: oklch(80% 0.014 250);
+  --muted: oklch(64% 0.018 250);
+  --rule: oklch(30% 0.018 255);
+  --accent: oklch(67% 0.14 234);
+  --accent-hi: oklch(73% 0.14 234);
+  --accent-ink: oklch(14% 0.02 250);
+  --accent-soft: oklch(28% 0.045 234);
+  --focus: oklch(72% 0.14 234);
+  --error: oklch(68% 0.17 25);
+  --success: oklch(72% 0.13 152);
+  --warn-soft: oklch(27% 0.05 80);
+  --night: oklch(12% 0.018 255);
+  --badge-ok-bg: oklch(28% 0.055 152);
+  --card-border: oklch(32% 0.02 255 / 0.9);
+  --mic-hover: oklch(34% 0.06 234);
+  --skeleton-base: oklch(25% 0.016 255);
+  --skeleton-shine: oklch(32% 0.018 255);
+  --shadow-card:
+    0 22px 48px -20px oklch(0% 0 0 / 0.65), 0 2px 8px -2px oklch(0% 0 0 / 0.45);
+  --edge-light:
+    inset 0 1px 0 oklch(100% 0 0 / 0.08), inset 0 0 0 1px oklch(100% 0 0 / 0.05);
+}
+
+[hidden] {
+  display: none !important;
 }
 
 *,

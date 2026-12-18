@@ -8,13 +8,23 @@ const PULSE_MS = 600;
 const POINTER_MS = 6000;
 const CAPTION_MS = 7000;
 const MS_PER_CHARACTER = 80; // a long caption stays for as long as it takes to say
-const FONT = '"Funnel Sans", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif';
+const FONT =
+  '"Funnel Sans", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif';
 
 type Point = { x: number; y: number };
 type Item =
   | { kind: 'pulse'; at: Point; t: number }
   | { kind: 'pointer'; at: Point; label: string; t: number }
-  | { kind: 'circle' | 'box' | 'arrow' | 'text'; at: Point; to?: Point; w?: number; h?: number; text: string; color: string; t: number };
+  | {
+      kind: 'circle' | 'box' | 'arrow' | 'text';
+      at: Point;
+      to?: Point;
+      w?: number;
+      h?: number;
+      text: string;
+      color: string;
+      t: number;
+    };
 
 const canvas = document.querySelector('canvas')!;
 const ctx = canvas.getContext('2d')!;
@@ -25,7 +35,8 @@ let captionFg = '#ffffff';
 let working = false;
 let frame = 0;
 
-const num = (value: unknown, fallback = 0) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
+const num = (value: unknown, fallback = 0) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
 const isColor = (value: string) => value !== '' && CSS.supports('color', value);
 
@@ -37,8 +48,19 @@ function resize(): void {
 }
 
 const ops: Record<string, (args: Record<string, unknown>) => void> = {
-  pulse: (a) => items.push({ kind: 'pulse', at: { x: num(a.x), y: num(a.y) }, t: performance.now() }),
-  point: (a) => items.push({ kind: 'pointer', at: { x: num(a.x), y: num(a.y) }, label: str(a.label), t: performance.now() }),
+  pulse: (a) =>
+    items.push({
+      kind: 'pulse',
+      at: { x: num(a.x), y: num(a.y) },
+      t: performance.now(),
+    }),
+  point: (a) =>
+    items.push({
+      kind: 'pointer',
+      at: { x: num(a.x), y: num(a.y) },
+      label: str(a.label),
+      t: performance.now(),
+    }),
   annotate: (a) => {
     const geom = (a.geom ?? {}) as Record<string, unknown>;
     const shape = str(a.shape);
@@ -68,7 +90,8 @@ const ops: Record<string, (args: Record<string, unknown>) => void> = {
 
 window.opensky.onEvent((event: EngineEvent) => {
   if (event.type === 'working') working = Boolean(event.on);
-  if (event.type === 'overlay') ops[str(event.op)]?.((event.args ?? {}) as Record<string, unknown>);
+  if (event.type === 'overlay')
+    ops[str(event.op)]?.((event.args ?? {}) as Record<string, unknown>);
   wake();
 });
 
@@ -79,9 +102,16 @@ function wake(): void {
 function draw(now: number): void {
   frame = 0;
   items = items.filter(
-    (i) => !(i.kind === 'pulse' && now - i.t > PULSE_MS) && !(i.kind === 'pointer' && now - i.t > POINTER_MS),
+    (i) =>
+      !(i.kind === 'pulse' && now - i.t > PULSE_MS) &&
+      !(i.kind === 'pointer' && now - i.t > POINTER_MS),
   );
-  if (caption && now - caption.t > Math.max(CAPTION_MS, caption.text.length * MS_PER_CHARACTER)) caption = null;
+  if (
+    caption &&
+    now - caption.t >
+      Math.max(CAPTION_MS, caption.text.length * MS_PER_CHARACTER)
+  )
+    caption = null;
   ctx.clearRect(0, 0, innerWidth, innerHeight);
   if (working) drawFrame(now);
   for (const item of items) drawItem(item, now);
@@ -156,7 +186,13 @@ function drawItem(item: Item, now: number): void {
   ctx.restore();
 }
 
-function roundRect(x: number, y: number, w: number, h: number, r: number): void {
+function roundRect(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
 }
@@ -254,7 +290,9 @@ function drawCaption(text: string): void {
   ctx.fillStyle = captionFg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  lines.forEach((l, i) => ctx.fillText(l, innerWidth / 2, y + 14 + lineHeight * (i + 0.5)));
+  lines.forEach((l, i) =>
+    ctx.fillText(l, innerWidth / 2, y + 14 + lineHeight * (i + 0.5)),
+  );
   ctx.restore();
 }
 

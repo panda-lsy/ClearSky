@@ -19,6 +19,8 @@ import wave
 from pathlib import Path
 from typing import Callable
 
+from opensky import __version__
+
 log = logging.getLogger("opensky.parakeet")
 
 NAME = "parakeet-tdt-0.6b-v3"
@@ -35,7 +37,7 @@ SAMPLE_RATE = 16000
 CHUNK = 1 << 20
 TIMEOUT_SECONDS = 30
 MAX_RETRIES = 3
-USER_AGENT = "OpenSky/0.3"
+USER_AGENT = f"OpenSky/{__version__}"
 
 
 def folder() -> Path:

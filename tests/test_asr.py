@@ -1,4 +1,6 @@
+import hashlib
 import io
+import json
 import threading
 from urllib.parse import urlparse
 
@@ -6,6 +8,22 @@ import pytest
 
 from opensky import asr
 from opensky.config import Config
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None, status: int = 200):
+        self._buf = io.BytesIO(body)
+        self.headers = headers or {}
+        self.status = status
+
+    def read(self, n: int = -1) -> bytes:
+        return self._buf.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
 def _fake_opener(served: dict[str, bytes], calls: list[str] | None = None, fail_hosts: tuple[str, ...] = ()):
@@ -121,3 +139,89 @@ def test_make_transcriber_does_not_download_missing_local_model(monkeypatch, tmp
     assert fn is None
     assert warm is None
     assert reason
+
+
+def test_integrity_rejects_truncated_download_and_keeps_clean(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_MODELS_DIR", str(tmp_path))
+
+    def opener(url: str):
+        # Claims 100 bytes in Content-Length, only returns 10 bytes.
+        return _FakeResponse(b"0123456789", headers={"Content-Length": "100"})
+
+    with pytest.raises(asr.IntegrityError, match="size mismatch"):
+        asr.download_model("sensevoice-small-int8", source="huggingface", opener=opener)
+    assert not asr.is_installed("sensevoice-small-int8")
+    assert not list((tmp_path / "sensevoice-small-int8").glob("*.part"))
+
+
+def test_integrity_verifies_header_sha256_and_falls_back_on_mismatch(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_MODELS_DIR", str(tmp_path))
+    good_weights = b"real-onnx-weights"
+    good_tokens = b"0 <blank>\n"
+    good_sha = hashlib.sha256(good_weights).hexdigest()
+    tokens_sha = hashlib.sha256(good_tokens).hexdigest()
+    calls: list[str] = []
+
+    def opener(url: str):
+        calls.append(url)
+        name = url.rsplit("/", 1)[1]
+        if "modelscope.cn" in url and name == "model.int8.onnx":
+            # Corrupt mirror returning mismatched bytes for advertised SHA-256.
+            return _FakeResponse(b"corrupted", headers={"X-Linked-ETag": f'"{good_sha}"'})
+        body = good_weights if name == "model.int8.onnx" else good_tokens
+        sha = good_sha if name == "model.int8.onnx" else tokens_sha
+        return _FakeResponse(body, headers={"X-Linked-ETag": f'"{sha}"', "Content-Length": str(len(body))})
+
+    folder = asr.download_model("sensevoice-small-int8", source="modelscope", opener=opener)
+    assert any("modelscope.cn" in u for u in calls)
+    assert any("hf-mirror.com" in u for u in calls)
+    assert asr.verify_installed("sensevoice-small-int8", check_hash=True)
+    manifest = json.loads((folder / asr.MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["files"]["model.int8.onnx"]["sha256"] == good_sha
+
+    # Tampering after install is caught by hash check (same length) and size check (different length).
+    (folder / "model.int8.onnx").write_bytes(b"X" * len(good_weights))
+    assert not asr.verify_installed("sensevoice-small-int8", check_hash=True)
+    (folder / "model.int8.onnx").write_bytes(b"short")
+    assert not asr.is_installed("sensevoice-small-int8")
+
+
+def test_integrity_rejects_git_lfs_pointer_html_and_bad_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_MODELS_DIR", str(tmp_path))
+    lfs_pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12345\n"
+
+    with pytest.raises(asr.IntegrityError, match="Git LFS pointer"):
+        asr.download_file(
+            ["https://huggingface.co/test/repo/resolve/main/model.int8.onnx"],
+            tmp_path / "m" / "model.int8.onnx",
+            opener=lambda _u: _FakeResponse(lfs_pointer),
+        )
+
+    with pytest.raises(asr.IntegrityError, match="HTML error page"):
+        asr.download_file(
+            ["https://huggingface.co/test/repo/resolve/main/model.int8.onnx"],
+            tmp_path / "m" / "model.int8.onnx",
+            opener=lambda _u: _FakeResponse(b"<!DOCTYPE html><html><body>502</body></html>"),
+        )
+
+    with pytest.raises(asr.IntegrityError, match="valid JSON"):
+        asr.download_file(
+            ["https://huggingface.co/test/repo/resolve/main/config.json"],
+            tmp_path / "m" / "config.json",
+            opener=lambda _u: _FakeResponse(b"{not valid json"),
+        )
+
+
+def test_integrity_re_downloads_corrupt_existing_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_MODELS_DIR", str(tmp_path))
+    folder = tmp_path / "sensevoice-small-int8"
+    folder.mkdir(parents=True)
+    (folder / "model.int8.onnx").write_bytes(b"<html>error</html>")
+    (folder / "tokens.txt").write_text("0 <blank>\n", encoding="utf-8")
+    assert not asr.is_installed("sensevoice-small-int8")
+
+    served = {"model.int8.onnx": b"valid-onnx-bytes", "tokens.txt": b"0 <blank>\n"}
+    calls: list[str] = []
+    asr.download_model("sensevoice-small-int8", source="huggingface", opener=_fake_opener(served, calls))
+    assert len(calls) == 1 and calls[0].endswith("/model.int8.onnx")
+    assert asr.verify_installed("sensevoice-small-int8", check_hash=True)

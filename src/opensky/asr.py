@@ -13,6 +13,7 @@ HTTP Range resume, progress callbacks, and cooperative cancellation.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -25,11 +26,11 @@ import time
 import urllib.error
 import urllib.request
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from opensky import parakeet
+from opensky import __version__, parakeet
 from opensky.config import config_dir
 
 if TYPE_CHECKING:
@@ -43,10 +44,20 @@ SAMPLE_RATE = 16000
 CHUNK = 1 << 20
 TIMEOUT_SECONDS = 30
 MAX_RETRIES = 3
-USER_AGENT = "OpenSky/0.3"
+USER_AGENT = f"OpenSky/{__version__}"
 THREADS = min(4, os.cpu_count() or 4)
+MANIFEST_NAME = ".opensky-integrity.json"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.I)
 
 ProgressCallback = Callable[[int, int, str], None]
+
+
+class DownloadCancelledError(RuntimeError):
+    """Raised when a model download is cancelled by the user."""
+
+
+class IntegrityError(RuntimeError):
+    """Raised when a downloaded or installed ASR model file fails integrity checks."""
 
 
 @dataclass(frozen=True)
@@ -60,6 +71,7 @@ class ASRModelSpec:
     hf_repo: str = ""
     ms_repo: str = ""
     files: tuple[str, ...] = ()
+    file_checksums: dict[str, tuple[int | None, str | None]] = field(default_factory=dict)
     recommended: bool = False
 
 
@@ -237,7 +249,103 @@ def _detect_folder_kind(folder: Path) -> str | None:
     return None
 
 
-def is_installed(model_id: str, custom_repo: str = "") -> bool:
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _response_sha256(response: Any) -> str | None:
+    """Extract a 64-hex SHA-256 checksum from response headers when present (e.g. HF X-Linked-ETag)."""
+    headers = getattr(response, "headers", None)
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    for header in ("X-Checksum-Sha256", "X-Linked-ETag", "ETag"):
+        raw = headers.get(header)
+        if not raw:
+            continue
+        cleaned = str(raw).strip()
+        if cleaned.startswith(("W/", "w/")):
+            cleaned = cleaned[2:].strip()
+        cleaned = cleaned.strip('"').strip("'").strip()
+        if _SHA256_RE.fullmatch(cleaned):
+            return cleaned.lower()
+    return None
+
+
+def _validate_file_content(path: Path, filename: str) -> None:
+    """Reject empty files, Git LFS pointers, HTML error pages, and malformed JSON/UTF-8 text files."""
+    if not path.is_file():
+        raise IntegrityError(f"{filename} is missing")
+    size = path.stat().st_size
+    if size <= 0:
+        raise IntegrityError(f"{filename} is empty")
+    with open(path, "rb") as f:
+        head = f.read(512)
+    if head.startswith(b"version https://git-lfs.github.com/spec/v1"):
+        raise IntegrityError(f"{filename} is a Git LFS pointer instead of the actual model weights")
+    lowered = head.lstrip().lower()
+    if lowered.startswith((b"<!doctype html", b"<html")):
+        raise IntegrityError(f"{filename} looks like an HTML error page instead of a model file")
+    lower_name = filename.lower()
+    if lower_name.endswith(".json"):
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise IntegrityError(f"{filename} is not valid JSON: {e}") from e
+    elif lower_name.endswith(".txt"):
+        try:
+            if not path.read_text(encoding="utf-8").strip():
+                raise IntegrityError(f"{filename} is empty text")
+        except UnicodeDecodeError as e:
+            raise IntegrityError(f"{filename} is not valid UTF-8 text: {e}") from e
+
+
+def _verify_file(
+    path: Path,
+    filename: str,
+    *,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+    compute_hash: bool = True,
+) -> tuple[int, str]:
+    """Validate file content, exact byte size (when known), and SHA-256 checksum (when known)."""
+    _validate_file_content(path, filename)
+    actual_size = path.stat().st_size
+    if expected_size is not None and expected_size > 0 and actual_size != expected_size:
+        raise IntegrityError(f"{filename} size mismatch: expected {expected_size} bytes, got {actual_size}")
+    actual_sha = ""
+    if compute_hash or expected_sha256 is not None:
+        actual_sha = _sha256_file(path)
+        if expected_sha256 is not None and actual_sha != expected_sha256.lower():
+            raise IntegrityError(f"{filename} checksum mismatch: expected {expected_sha256.lower()}, got {actual_sha}")
+    return actual_size, actual_sha
+
+
+def _load_manifest(folder: Path) -> dict[str, dict[str, Any]]:
+    manifest_path = folder / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    files = data.get("files") if isinstance(data, dict) else None
+    return files if isinstance(files, dict) else {}
+
+
+def _save_manifest(folder: Path, files: dict[str, dict[str, Any]]) -> None:
+    manifest_path = folder / MANIFEST_NAME
+    tmp_path = folder / f"{MANIFEST_NAME}.tmp"
+    payload = json.dumps({"files": files}, indent=2, sort_keys=True) + "\n"
+    tmp_path.write_text(payload, encoding="utf-8")
+    tmp_path.replace(manifest_path)
+
+
+def verify_installed(model_id: str, custom_repo: str = "", *, check_hash: bool = True) -> bool:
+    """Verify every required file of an installed ASR model for existence, format, size and checksum."""
     mid = normalize_model_id(model_id)
     spec = CATALOG.get(mid)
     if spec is None:
@@ -245,16 +353,57 @@ def is_installed(model_id: str, custom_repo: str = "") -> bool:
     if spec.engine == "cloud":
         return True
     if spec.engine == "parakeet":
-        return parakeet.installed()
+        if not parakeet.installed():
+            return False
+        if not check_hash:
+            return True
+        folder = parakeet.folder()
+        return all(_sha256_file(folder / name) == sha for name, (_, sha) in parakeet.FILES.items())
     if spec.engine == "custom":
         repo = (custom_repo or "").strip()
         if not repo:
             return False
-        return _detect_folder_kind(model_dir(mid, repo)) is not None
+        folder = model_dir(mid, repo)
+        kind = _detect_folder_kind(folder)
+        if kind is None:
+            return False
+        manifest = _load_manifest(folder)
+        check_files = list(manifest.keys())
+        if not check_files:
+            if kind in ("sherpa-sensevoice", "sherpa-paraformer"):
+                model_file = "model.int8.onnx" if (folder / "model.int8.onnx").is_file() else "model.onnx"
+                check_files = [model_file, "tokens.txt"]
+            else:
+                check_files = ["config.json", "model.bin"]
+        for name in check_files:
+            entry = manifest.get(name, {}) if isinstance(manifest.get(name), dict) else {}
+            exp_size = entry.get("size") if isinstance(entry.get("size"), int) else None
+            exp_sha = entry.get("sha256") if check_hash and isinstance(entry.get("sha256"), str) else None
+            try:
+                _verify_file(folder / name, name, expected_size=exp_size, expected_sha256=exp_sha, compute_hash=bool(exp_sha))
+            except IntegrityError:
+                return False
+        return True
     folder = model_dir(mid)
     if not folder.is_dir():
         return False
-    return all((folder / name).is_file() and (folder / name).stat().st_size > 0 for name in spec.files)
+    manifest = _load_manifest(folder)
+    for name in spec.files:
+        pinned_size, pinned_sha = spec.file_checksums.get(name, (None, None))
+        entry = manifest.get(name, {}) if isinstance(manifest.get(name), dict) else {}
+        exp_size = pinned_size if pinned_size is not None else (entry.get("size") if isinstance(entry.get("size"), int) else None)
+        exp_sha = pinned_sha if pinned_sha is not None else (entry.get("sha256") if isinstance(entry.get("sha256"), str) else None)
+        if not check_hash:
+            exp_sha = None
+        try:
+            _verify_file(folder / name, name, expected_size=exp_size, expected_sha256=exp_sha, compute_hash=bool(exp_sha))
+        except IntegrityError:
+            return False
+    return True
+
+
+def is_installed(model_id: str, custom_repo: str = "") -> bool:
+    return verify_installed(model_id, custom_repo, check_hash=False)
 
 
 def candidate_urls(hf_repo: str, ms_repo: str, filename: str, source: str = "modelscope") -> list[str]:
@@ -295,15 +444,17 @@ def _response_total_bytes(response: Any, existing: int, status: int) -> int:
     return 0
 
 
-def download_file(
+def _download_file_verified(
     urls: list[str],
     dest: Path,
     *,
     opener: Callable | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
-) -> int:
-    """Download a single file with retries, HTTP Range resume, and source fallback."""
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+) -> tuple[int, str]:
+    """Download a single file with retries, HTTP Range resume, source fallback, and integrity verification."""
     if not urls:
         raise ValueError("No download URLs available")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -316,21 +467,27 @@ def download_file(
                 with opener(url) as response, open(part, "wb") as out:
                     done = 0
                     total = _response_total_bytes(response, 0, getattr(response, "status", 200))
+                    header_sha = _response_sha256(response)
                     while chunk := response.read(CHUNK):
                         if cancel is not None and cancel.is_set():
-                            raise RuntimeError("Download cancelled")
+                            raise DownloadCancelledError("Download cancelled")
                         out.write(chunk)
                         done += len(chunk)
                         if on_progress:
                             on_progress(done, total)
+                target_size = expected_size if expected_size is not None else (total if total > 0 else None)
+                target_sha = expected_sha256 or header_sha
+                size, sha = _verify_file(part, dest.name, expected_size=target_size, expected_sha256=target_sha)
                 part.replace(dest)
-                return done
-            except RuntimeError:
+                return size, sha
+            except DownloadCancelledError:
                 part.unlink(missing_ok=True)
                 raise
             except Exception as e:
                 part.unlink(missing_ok=True)
                 last_err = e
+        if isinstance(last_err, IntegrityError):
+            raise last_err
         raise RuntimeError(f"Failed to download {dest.name}: {last_err}") from last_err
 
     last_err = None
@@ -338,8 +495,11 @@ def download_file(
         for attempt in range(MAX_RETRIES):
             if cancel is not None and cancel.is_set():
                 part.unlink(missing_ok=True)
-                raise RuntimeError("Download cancelled")
+                raise DownloadCancelledError("Download cancelled")
             existing = part.stat().st_size if part.is_file() else 0
+            if expected_size is not None and existing > expected_size:
+                part.unlink(missing_ok=True)
+                existing = 0
             headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
             try:
                 with _default_opener(url, headers) as response:
@@ -347,24 +507,49 @@ def download_file(
                     mode = "ab" if existing > 0 and status == 206 else "wb"
                     done = existing if mode == "ab" else 0
                     total = _response_total_bytes(response, existing, status)
+                    header_sha = _response_sha256(response)
                     with open(part, mode) as out:
                         while chunk := response.read(CHUNK):
                             if cancel is not None and cancel.is_set():
-                                raise RuntimeError("Download cancelled")
+                                raise DownloadCancelledError("Download cancelled")
                             out.write(chunk)
                             done += len(chunk)
                             if on_progress:
                                 on_progress(done, total)
+                target_size = expected_size if expected_size is not None else (total if total > 0 else None)
+                target_sha = expected_sha256 or header_sha
+                size, sha = _verify_file(part, dest.name, expected_size=target_size, expected_sha256=target_sha)
                 part.replace(dest)
-                return done
-            except RuntimeError:
+                return size, sha
+            except DownloadCancelledError:
                 part.unlink(missing_ok=True)
                 raise
+            except IntegrityError as e:
+                last_err = e
+                actual = part.stat().st_size if part.is_file() else 0
+                truncated = "size mismatch" in str(e) and expected_size is not None and actual < expected_size
+                if not truncated:
+                    part.unlink(missing_ok=True)
+                    log.warning("integrity check failed for %s from %s (%s); trying next source", dest.name, url, e)
+                    break
+                log.warning("download %s truncated on attempt %d/%d (%s)", dest.name, attempt + 1, MAX_RETRIES, e)
+                if attempt + 1 < MAX_RETRIES:
+                    time.sleep(min(2**attempt, 4))
             except urllib.error.HTTPError as e:
                 if e.code == 416 and part.is_file() and part.stat().st_size > 0:
-                    size = part.stat().st_size
-                    part.replace(dest)
-                    return size
+                    try:
+                        size, sha = _verify_file(
+                            part,
+                            dest.name,
+                            expected_size=expected_size,
+                            expected_sha256=expected_sha256,
+                        )
+                        part.replace(dest)
+                        return size, sha
+                    except IntegrityError as ie:
+                        part.unlink(missing_ok=True)
+                        last_err = ie
+                        continue
                 last_err = e
                 if e.code in (401, 403, 404):
                     log.warning("download %s returned HTTP %d from %s; trying next source", dest.name, e.code, url)
@@ -377,7 +562,32 @@ def download_file(
                 log.warning("download %s attempt %d/%d failed: %s", dest.name, attempt + 1, MAX_RETRIES, e)
                 if attempt + 1 < MAX_RETRIES:
                     time.sleep(min(2**attempt, 4))
+    if isinstance(last_err, IntegrityError):
+        raise last_err
     raise RuntimeError(f"Failed to download {dest.name}: {last_err}") from last_err
+
+
+def download_file(
+    urls: list[str],
+    dest: Path,
+    *,
+    opener: Callable | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel: threading.Event | None = None,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+) -> int:
+    """Download a single file with retries, HTTP Range resume, source fallback, and integrity checks."""
+    size, _ = _download_file_verified(
+        urls,
+        dest,
+        opener=opener,
+        on_progress=on_progress,
+        cancel=cancel,
+        expected_size=expected_size,
+        expected_sha256=expected_sha256,
+    )
+    return size
 
 
 def _discover_custom_files(repo: str, source: str, opener: Callable | None = None) -> tuple[str, list[str]]:
@@ -446,10 +656,22 @@ def download_model(
         _, files = _discover_custom_files(repo, src, opener=opener)
         folder = model_dir(mid, repo)
         folder.mkdir(parents=True, exist_ok=True)
+        manifest = _load_manifest(folder)
         for idx, name in enumerate(files):
             dest = folder / name
-            if dest.is_file() and dest.stat().st_size > 0:
-                continue
+            entry = manifest.get(name, {}) if isinstance(manifest.get(name), dict) else {}
+            if dest.is_file():
+                try:
+                    size, sha = _verify_file(
+                        dest,
+                        name,
+                        expected_size=entry.get("size") if isinstance(entry.get("size"), int) else None,
+                        expected_sha256=entry.get("sha256") if isinstance(entry.get("sha256"), str) else None,
+                    )
+                    manifest[name] = {"size": size, "sha256": sha}
+                    continue
+                except IntegrityError:
+                    dest.unlink(missing_ok=True)
             urls = candidate_urls(repo, repo, name, src)
 
             def _cb(done: int, total: int, _name: str = name, _idx: int = idx) -> None:
@@ -457,18 +679,38 @@ def download_model(
                     est_total = total if total > 0 else max(done, 1)
                     on_progress(done, est_total, _name)
 
-            download_file(urls, dest, opener=opener, on_progress=_cb, cancel=cancel)
+            size, sha = _download_file_verified(urls, dest, opener=opener, on_progress=_cb, cancel=cancel)
+            manifest[name] = {"size": size, "sha256": sha}
+        _save_manifest(folder, manifest)
         return folder
 
     folder = model_dir(mid)
     folder.mkdir(parents=True, exist_ok=True)
+    manifest = _load_manifest(folder)
     total_estimate = max(spec.size_mb * 1024 * 1024, 1)
-    done_before = sum((folder / f).stat().st_size for f in spec.files if (folder / f).is_file())
-
+    done_before = 0
+    valid_existing: set[str] = set()
     for name in spec.files:
         dest = folder / name
-        if dest.is_file() and dest.stat().st_size > 0:
+        if not dest.is_file():
             continue
+        pinned_size, pinned_sha = spec.file_checksums.get(name, (None, None))
+        entry = manifest.get(name, {}) if isinstance(manifest.get(name), dict) else {}
+        exp_size = pinned_size if pinned_size is not None else (entry.get("size") if isinstance(entry.get("size"), int) else None)
+        exp_sha = pinned_sha if pinned_sha is not None else (entry.get("sha256") if isinstance(entry.get("sha256"), str) else None)
+        try:
+            size, sha = _verify_file(dest, name, expected_size=exp_size, expected_sha256=exp_sha)
+            manifest[name] = {"size": size, "sha256": sha}
+            valid_existing.add(name)
+            done_before += size
+        except IntegrityError:
+            dest.unlink(missing_ok=True)
+
+    for name in spec.files:
+        if name in valid_existing:
+            continue
+        dest = folder / name
+        pinned_size, pinned_sha = spec.file_checksums.get(name, (None, None))
         urls = candidate_urls(spec.hf_repo, spec.ms_repo, name, src)
 
         def _cb(file_done: int, file_total: int, _name: str = name, _base: int = done_before) -> None:
@@ -476,10 +718,20 @@ def download_model(
                 overall_total = max(total_estimate, _base + file_total, _base + file_done)
                 on_progress(_base + file_done, overall_total, _name)
 
-        written = download_file(urls, dest, opener=opener, on_progress=_cb, cancel=cancel)
+        written, sha = _download_file_verified(
+            urls,
+            dest,
+            opener=opener,
+            on_progress=_cb,
+            cancel=cancel,
+            expected_size=pinned_size,
+            expected_sha256=pinned_sha,
+        )
+        manifest[name] = {"size": written, "sha256": sha}
         done_before += written
         if on_progress:
             on_progress(done_before, max(total_estimate, done_before), name)
+    _save_manifest(folder, manifest)
     return folder
 
 

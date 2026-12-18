@@ -27,8 +27,12 @@ _RISKY_OPEN_SUFFIXES = (".exe", ".msi", ".bat", ".cmd", ".ps1", ".sh", ".command
 _RISKY_WORDS = ("rm -rf", "del /", "format ", "drop table", "shutdown", "mkfs")
 
 # A control with one of these words in its name sends, pays, deletes or is otherwise hard to undo.
-_RISKY_CONTROL = re.compile(r"\b(?:send|delete|remove|erase|discard|pay|buy|purchase|order|checkout|submit|post|publish|"
-                            r"transfer|uninstall|reset|sign out|log out)\b", re.I)
+_RISKY_CONTROL = re.compile(
+    r"\b(?:send|delete|remove|erase|discard|pay|buy|purchase|order|checkout|submit|post|publish|"
+    r"transfer|uninstall|reset|sign out|log out)\b|"
+    r"(?:发送|删除|移除|清空|清除|丢弃|支付|付款|购买|下单|结算|提交|发布|发表|转账|汇款|卸载|重置|恢复出厂|退出登录|注销)",
+    re.I,
+)
 
 
 def risky_control(control: str) -> bool:

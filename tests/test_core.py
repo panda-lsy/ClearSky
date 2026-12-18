@@ -74,6 +74,23 @@ def test_describe():
     assert d == "click(x=1, y=2) — send email"
 
 
+@pytest.mark.parametrize(
+    "control,expected",
+    [
+        ('button "Send"', True),
+        ('button "Delete"', True),
+        ('button "发送"', True),
+        ('button "确认支付"', True),
+        ('button "删除文件"', True),
+        ('button "退出登录"', True),
+        ('button "设置"', False),
+        ('button "取消"', False),
+    ],
+)
+def test_risky_control_review(control, expected):
+    assert needs_review("press", {"id": 1}, control=control) is expected
+
+
 # -- actions ----------------------------------------------------------------
 
 

@@ -81,8 +81,13 @@ jobs:
             throw "Could not read version from pyproject.toml"
           }
           $pyVersion = $Matches[1]
-          if ($pkgVersion -ne $pyVersion) {
-            throw "Version mismatch: desktop/package.json ($pkgVersion) != pyproject.toml ($pyVersion)"
+          $initPy = Get-Content src/opensky/__init__.py -Raw
+          if ($initPy -notmatch '(?m)^__version__\s*=\s*"([^"]+)"') {
+            throw "Could not read __version__ from src/opensky/__init__.py"
+          }
+          $initVersion = $Matches[1]
+          if ($pkgVersion -ne $pyVersion -or $pkgVersion -ne $initVersion) {
+            throw "Version mismatch: desktop/package.json ($pkgVersion), pyproject.toml ($pyVersion), __init__.py ($initVersion)"
           }
 
           if ("${{ github.ref }}".StartsWith("refs/tags/")) {

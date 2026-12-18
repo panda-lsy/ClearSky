@@ -1,46 +1,33 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" width="112" alt="OpenSky logo">
+  <img src="docs/assets/clearsky-logo.svg" width="96" height="96" alt="ClearSky logo">
 </p>
 
-<h1 align="center">OpenSky</h1>
+<h1 align="center">ClearSky</h1>
 
 <p align="center">
-  <b>Tell your computer what to do. Watch it happen.</b><br>
-  An open-source desktop agent that sees your screen, clicks, types, and draws on top of your apps.<br>
+  <b>Tell your computer what to do. Offline-first bilingual voice &amp; desktop agent.</b><br>
+  An open-source fork of <a href="https://github.com/Abhishek764/opensky">OpenSky</a> that sees your screen, hears your voice, clicks, types, and speaks back.<br>
   Windows · macOS · Linux · any vision model
 </p>
 
 <p align="center">
-  <a href="https://github.com/Abhishek764/opensky/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Abhishek764/opensky/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2346c9"></a>
-  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-2346c9">
-  <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-ff3b6b"></a>
-  <a href="https://abhishek764.github.io/opensky/"><img alt="Website" src="https://img.shields.io/badge/site-abhishek764.github.io%2Fopensky-0b1030"></a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/index.html">Website</a> · <a href="docs/ARCHITECTURE.md">Architecture</a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-it-can-do">Features</a> ·
   <a href="#models">Models</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
-  <a href="docs/SKYDIVE.md">Skydive feature map</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 ---
 
-OpenSky is a free, open-source take on the idea behind OpenAI's
-[Skydive](https://openai.com/index/meet-skydive/): a layer over your desktop that
-turns words into actions. Press a shortcut, say or type what you want, and
-OpenSky looks at your screen and does it, while you watch, steer, or take the
-mouse back at any moment.
+**ClearSky** is a privacy-first, bilingual (Chinese &amp; English) desktop voice agent evolved from [OpenSky](https://github.com/Abhishek764/opensky). Press a shortcut or say **"ClearSky"** / **"晴空"**, and it looks at your screen, acts across any app, and speaks back — with **local offline ASR (SenseVoice / Paraformer / Whisper / Parakeet)**, **6 downloadable offline CPU TTS packs**, **custom wake names**, **48-dim local NumPy voiceprint verification**, **zero silent background model downloads**, and **dark mode**.
 
-Skydive runs only inside the ChatGPT Mac app on a paid plan. OpenSky runs on
-Windows, macOS and Linux, and works with whichever model you choose:
-OpenAI, Anthropic, Google Gemini, OpenRouter, or a model on your own machine
-through Ollama or LM Studio.
-
-> OpenSky is an independent community project. It is not affiliated with,
+> ClearSky is an independent community project. It is not affiliated with,
 > endorsed by, or connected to OpenAI.
 
 ## What it can do
@@ -326,6 +313,16 @@ OpenSky controls your real mouse and keyboard. Read this before you use it.
 - It only opens `http`, `https` and `mailto` links, never other URL schemes.
 
 Report security problems privately: see [SECURITY.md](SECURITY.md).
+
+## Troubleshooting
+
+OpenSky writes a rotating log to `~/.opensky/logs/opensky.log` (set `OPENSKY_HOME` to move it). The agent logs one line per model step showing where the step's time went, so you can tell whether a task is slow because of the model, the actions, or the screen settling:
+
+```
+step 1: model 4.80 s, actions 0.30 s, settle 0.35 s, screenshot 0.09 s
+```
+
+Set `OPENSKY_LOG_WORDS=1` to also log what was said (transcripts and answers) while debugging.
 
 ## Roadmap
 

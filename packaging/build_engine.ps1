@@ -51,6 +51,7 @@ VSVersionInfo(
   --collect-submodules opensky `
   --collect-all faster_whisper `
   --collect-all onnx_asr `
+  --collect-all sherpa_onnx `
   --collect-all ctranslate2 `
   --collect-all onnxruntime `
   --collect-all sounddevice `

@@ -70,9 +70,14 @@ class Config:
     instructions: str = ""  # the user's own rules, added to every task
     speak_captions: bool = True  # say on-screen captions out loud, when the speak extra is installed
     speaker_voice: str = "alba"  # a Pocket TTS voice; Settings lists them
+    ui_language: str = "auto"  # interface language: "auto", "zh-CN", or "en-US"
 
     stt_model: str = "whisper-1"
-    speech_model: str = "parakeet"  # on this PC: "parakeet", or "whisper" for Whisper base.en only
+    speech_model: str = "sensevoice-small-int8"  # local ASR model id, "whisper", "parakeet", "custom", or "cloud"
+    asr_source: str = "modelscope"  # download source: "modelscope", "hf_mirror", or "huggingface"
+    asr_language: str = "auto"  # recognition language: "auto", "zh", "en", "yue", "ja", "ko"
+    asr_custom_repo: str = ""  # optional custom ModelScope/HuggingFace repo id or local folder path
+    auto_download_asr: bool = False  # False avoids repeated failed background downloads on startup
     stt_base_url: str | None = None
     stt_api_key: str | None = None
 

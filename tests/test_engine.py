@@ -770,3 +770,69 @@ def test_speaking_can_be_turned_off_in_settings():
     shell.send(type="settings.get", id=2)
     result = shell.reply_to(2)["result"]
     assert result["config"]["speak_captions"] is False and result["can_speak"] is True
+
+
+def test_chinese_wake_confirm_and_quit_patterns():
+    from opensky.engine import NO, WAKE, YES
+
+    m = WAKE.match("小天，打开设置")
+    assert m is not None and m.group(1) == "打开设置"
+    m2 = WAKE.match("嘿小天，帮我点这里")
+    assert m2 is not None and m2.group(1) == "帮我点这里"
+    assert WAKE.match("skyscraper") is None
+
+    assert YES.match("好的") is not None
+    assert YES.match("允许") is not None
+    assert NO.match("不要，发给小明") is not None
+    assert NO.match("取消") is not None
+    assert QUIT.match("关闭小天") is not None
+    assert QUIT.match("退出 OpenSky") is not None
+
+
+def test_locale_changed_and_asr_commands(monkeypatch, tmp_path):
+    from opensky import asr
+
+    monkeypatch.setenv("OPENSKY_MODELS_DIR", str(tmp_path))
+    shell = Shell()
+    shell.send(
+        type="settings.save",
+        id=1,
+        provider="openai",
+        ui_language="zh-CN",
+        speech_model="sensevoice-small-int8",
+        asr_source="hf_mirror",
+        asr_language="zh",
+        auto_download_asr=False,
+    )
+    assert shell.next("locale.changed") == {"type": "locale.changed", "ui_language": "zh-CN"}
+    assert shell.reply_to(1)["ok"] is True
+    assert shell.saved[-1].ui_language == "zh-CN"
+    assert shell.saved[-1].asr_source == "hf_mirror"
+
+    shell.send(type="asr.models", id=2)
+    models = shell.reply_to(2)["result"]
+    assert any(m["id"] == "sensevoice-small-int8" for m in models)
+
+    def fake_download(model_id, *, source="modelscope", custom_repo="", on_progress=None, cancel=None, opener=None):
+        folder = asr.model_dir(model_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "model.int8.onnx").write_bytes(b"ok")
+        (folder / "tokens.txt").write_text("0 <blank>\n", encoding="utf-8")
+        if on_progress:
+            on_progress(10, 10, "tokens.txt")
+        return folder
+
+    monkeypatch.setattr(asr, "download_model", fake_download)
+    shell.send(type="asr.download", id=3, model="sensevoice-small-int8", source="hf_mirror")
+    assert shell.reply_to(3)["result"]["started"] is True
+    # Wait for done progress event
+    while True:
+        ev = shell.next("asr.progress")
+        if ev["status"] == "done":
+            break
+    assert asr.is_installed("sensevoice-small-int8")
+
+    shell.send(type="asr.delete", id=4, model="sensevoice-small-int8")
+    res = shell.reply_to(4)["result"]
+    assert res["deleted"] is True
+    assert not asr.is_installed("sensevoice-small-int8")

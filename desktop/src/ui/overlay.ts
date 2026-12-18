@@ -8,7 +8,7 @@ const PULSE_MS = 600;
 const POINTER_MS = 6000;
 const CAPTION_MS = 7000;
 const MS_PER_CHARACTER = 80; // a long caption stays for as long as it takes to say
-const FONT = '"Funnel Sans", "Segoe UI", sans-serif';
+const FONT = '"Funnel Sans", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif';
 
 type Point = { x: number; y: number };
 type Item =
@@ -197,15 +197,37 @@ function arrow(a: Point, b: Point, color: string): void {
 
 function wrap(text: string, maxWidth: number): string[] {
   const lines: string[] = [];
-  let line = '';
-  for (const word of text.split(/\s+/)) {
-    const next = line ? `${line} ${word}` : word;
-    if (ctx.measureText(next).width > maxWidth && line) {
-      lines.push(line);
-      line = word;
-    } else line = next;
+  for (const paragraph of text.split(/\r?\n/)) {
+    let line = '';
+    const pushToken = (token: string) => {
+      if (!token) return;
+      const next = line ? `${line} ${token}` : token;
+      if (ctx.measureText(next).width <= maxWidth) {
+        line = next;
+        return;
+      }
+      if (line) {
+        lines.push(line);
+        line = '';
+      }
+      if (ctx.measureText(token).width <= maxWidth) {
+        line = token;
+        return;
+      }
+      // Break long CJK phrases or unbroken tokens character by character.
+      for (const ch of Array.from(token)) {
+        const candidate = line + ch;
+        if (ctx.measureText(candidate).width > maxWidth && line) {
+          lines.push(line);
+          line = ch;
+        } else {
+          line = candidate;
+        }
+      }
+    };
+    for (const word of paragraph.trim().split(/\s+/)) pushToken(word);
+    if (line) lines.push(line);
   }
-  if (line) lines.push(line);
   return lines.slice(0, 6);
 }
 

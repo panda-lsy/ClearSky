@@ -1,6 +1,7 @@
 import './fonts';
 import './bar.css';
 import logo from '../logo.svg';
+import { applyI18n, resolveLocale, t, type Locale } from '../shared/i18n';
 import type { BarMode, EngineEvent } from '../shared/ipc';
 
 // OpenSky is driven by voice: the microphone is always on, and the bar shows what it heard,
@@ -23,26 +24,32 @@ const pillStatus = $('.pill__status');
 $<HTMLImageElement>('.ask__logo').src = logo;
 
 const mics = [...document.querySelectorAll<HTMLButtonElement>('.mic')]; // the bar's and the pill's
-const HINTS = { listening: 'Say “Sky” and what you want', muted: 'The microphone is off' };
 
+let locale: Locale = resolveLocale('auto');
 let mode: BarMode = 'idle';
 let listening = false;
+
+function applyLocale(setting: string): void {
+  locale = resolveLocale(setting);
+  applyI18n(locale);
+  setListening(listening);
+}
 
 function setListening(on: boolean): void {
   listening = on;
   root.dataset.listening = String(on);
   for (const mic of mics) {
     mic.setAttribute('aria-pressed', String(on));
-    mic.setAttribute('aria-label', on ? 'Turn the microphone off' : 'Turn the microphone on');
+    mic.setAttribute('aria-label', t(locale, on ? 'bar.mic.off' : 'bar.mic.on'));
     if (!on) mic.style.setProperty('--level', '0');
   }
-  heard.dataset.hint = on ? HINTS.listening : HINTS.muted;
+  heard.dataset.hint = t(locale, on ? 'bar.hint.listening' : 'bar.hint.muted');
 }
 
 function startWorking(): void {
   clearRun();
   context.hidden = true;
-  pillStatus.textContent = 'Looking at the screen';
+  pillStatus.textContent = t(locale, 'bar.pill.looking');
   setMode('working');
 }
 
@@ -80,6 +87,7 @@ function decide(ok: boolean): void {
 }
 
 const handlers: Record<string, (event: EngineEvent) => void> = {
+  'locale.changed': (event) => applyLocale(String(event.ui_language ?? 'auto')),
   summon: (event) => {
     if (mode === 'working' || mode === 'confirm') return;
     const label = String(event.label ?? '');
@@ -146,7 +154,11 @@ document.addEventListener('keydown', (event) => {
 });
 
 new ResizeObserver(sendLayout).observe(card);
-setListening(false);
+applyLocale('auto');
 setMode('idle');
 // The engine may have opened the microphone before this page loaded.
-void api.request('hello').then((hello) => setListening(Boolean((hello as { listening?: boolean }).listening)));
+void api.request('hello').then((hello) => {
+  const res = hello as { listening?: boolean; ui_language?: string };
+  if (res.ui_language) applyLocale(res.ui_language);
+  setListening(Boolean(res.listening));
+});

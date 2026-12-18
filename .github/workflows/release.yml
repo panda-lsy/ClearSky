@@ -4,54 +4,168 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave empty to use v<desktop/package.json version>)"
+        required: false
+        type: string
+        default: ""
+      publish_release:
+        description: "Publish a GitHub Release (uncheck to upload workflow artifacts only)"
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark release as pre-release"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "Create release as draft"
+        required: false
+        type: boolean
+        default: false
+      skip_tests:
+        description: "Skip test & lint verification before packaging"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  windows:
+  verify:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag matches the version
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
-          if ("${{ github.ref_name }}" -ne "v$version") { throw "Tag ${{ github.ref_name }} does not match version $version" }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+      - name: Install Python test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Run Python tests
+        run: python -m pytest -q
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - name: Build the engine
-        shell: pwsh
-        run: ./packaging/build_engine.ps1
-      - name: Build the app and installer
+      - name: Verify desktop TypeScript and lint
         working-directory: desktop
         run: |
           npm ci
+          npm run typecheck
+          npx oxlint
+
+  windows:
+    needs: verify
+    if: ${{ always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $pkgVersion = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          $pyproject = Get-Content pyproject.toml -Raw
+          if ($pyproject -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not read version from pyproject.toml"
+          }
+          $pyVersion = $Matches[1]
+          if ($pkgVersion -ne $pyVersion) {
+            throw "Version mismatch: desktop/package.json ($pkgVersion) != pyproject.toml ($pyVersion)"
+          }
+
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $tag = "${{ github.ref_name }}"
+            if ($tag -ne "v$pkgVersion" -and -not $tag.StartsWith("v$pkgVersion-")) {
+              throw "Tag $tag does not match version $pkgVersion (expected v$pkgVersion or v$pkgVersion-*)"
+            }
+            $shouldPublish = "true"
+            $isPrerelease = if ($tag -match '-') { "true" } else { "false" }
+            $isDraft = "false"
+          } else {
+            $inputTag = "${{ inputs.tag }}".Trim()
+            $tag = if ($inputTag) { $inputTag } else { "v$pkgVersion" }
+            $shouldPublish = if ("${{ inputs.publish_release }}" -eq "true") { "true" } else { "false" }
+            $isPrerelease = if ("${{ inputs.prerelease }}" -eq "true" -or $tag -match '-') { "true" } else { "false" }
+            $isDraft = if ("${{ inputs.draft }}" -eq "true") { "true" } else { "false" }
+          }
+
+          "version=$pkgVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_publish=$shouldPublish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "draft=$isDraft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Release tag=$tag version=$pkgVersion publish=$shouldPublish prerelease=$isPrerelease draft=$isDraft"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Build the Python engine
+        shell: pwsh
+        run: ./packaging/build_engine.ps1
+
+      - name: Smoke test the packaged engine
+        shell: pwsh
+        run: |
+          $exe = "dist/opensky-engine/opensky-engine.exe"
+          if (-not (Test-Path $exe)) { throw "Engine executable not found at $exe" }
+          $out = & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "opensky-engine.exe --version failed with code $LASTEXITCODE" }
+          Write-Host "Packaged engine OK: $out"
+
+      - name: Build the desktop app and installer
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm ci
+          node ./node_modules/electron/install.js
           npm run make
-      - name: Collect the files to publish
+
+      - name: Collect release files and checksums
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item desktop/out/make/squirrel.windows/x64/* release/
           Copy-Item desktop/out/make/zip/win32/x64/*.zip release/
-          Get-ChildItem release -File | ForEach-Object {
+          Get-ChildItem release -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content -Encoding ascii release/SHA256SUMS.txt
           Get-Content release/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: opensky-windows
+          name: opensky-windows-${{ steps.meta.outputs.tag }}
           path: release/*
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: OpenSky ${{ steps.meta.outputs.tag }}
+          draft: ${{ steps.meta.outputs.draft == 'true' }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: release/*

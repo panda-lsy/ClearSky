@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:" />
-    <title>OpenSky settings</title>
+    <title data-i18n="settings.windowTitle">OpenSky settings</title>
   </head>
   <body class="settings-page">
     <header class="top">
       <img class="top__logo" alt="" width="32" height="32" />
       <div>
-        <h1>Settings</h1>
-        <p class="top__sub">Pick the model that drives OpenSky. Keys stay in your Windows credential store.</p>
+        <h1 data-i18n="settings.title">Settings</h1>
+        <p class="top__sub" data-i18n="settings.subtitle">Pick the model that drives OpenSky. Keys stay in your Windows credential store.</p>
       </div>
     </header>
 
@@ -24,80 +24,134 @@
         <div class="plan-only">
           <div class="status-row">
             <span class="badge"></span>
-            <a class="detail__install" target="_blank" rel="noreferrer">How to install</a>
+            <a class="detail__install" target="_blank" rel="noreferrer" data-i18n="settings.installLink">How to install</a>
           </div>
-          <p class="field__label">Sign in once in a terminal</p>
+          <p class="field__label" data-i18n="settings.signInLabel">Sign in once in a terminal</p>
           <div class="copy-row">
             <code class="sign-in"></code>
-            <button type="button" class="btn btn--small" data-action="copy">Copy</button>
+            <button type="button" class="btn btn--small" data-action="copy" data-i18n="settings.copy">Copy</button>
           </div>
         </div>
 
         <label class="field key-only">
-          <span class="field__label">API key</span>
+          <span class="field__label" data-i18n="settings.apiKey">API key</span>
           <input id="api_key" type="password" autocomplete="off" spellcheck="false" />
           <span class="field__help key-help"></span>
         </label>
 
         <label class="field">
-          <span class="field__label">Model</span>
+          <span class="field__label" data-i18n="settings.model">Model</span>
           <div class="model-row">
             <input id="model" list="models" autocomplete="off" spellcheck="false" />
-            <button type="button" class="btn btn--small no-plan" data-action="fetch">Fetch models</button>
+            <button type="button" class="btn btn--small no-plan" data-action="fetch" data-i18n="settings.model.fetch">Fetch models</button>
           </div>
           <datalist id="models"></datalist>
         </label>
 
         <details class="no-plan">
-          <summary>Custom endpoint</summary>
+          <summary data-i18n="settings.customEndpoint">Custom endpoint</summary>
           <label class="field">
-            <span class="field__label">Base URL</span>
+            <span class="field__label" data-i18n="settings.baseUrl">Base URL</span>
             <input id="base_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://" />
           </label>
         </details>
 
-        <h2 class="behaviour">While it works</h2>
+        <h2 class="behaviour" data-i18n="settings.section.language">Language</h2>
         <label class="field">
-          <span class="field__label">Cursor speed <output id="speed_out"></output></span>
-          <input id="mouse_speed" type="range" min="0" max="1" step="0.05" />
-        </label>
-        <label class="check"><input id="confirm_all_actions" type="checkbox" /> Ask before every click and keystroke</label>
-        <label class="check"><input id="grab_selection" type="checkbox" /> Send selected text along with the task</label>
-        <label class="check"><input id="wake_word" type="checkbox" /> Only start a task when I say “Sky” first</label>
-        <label class="field">
-          <span class="field__label">Microphone</span>
-          <select id="microphone"></select>
-          <span class="field__help">Empty means your system default. If the chosen microphone is unplugged, OpenSky falls back to the default.</span>
-        </label>
-        <label class="field">
-          <span class="field__label">Shortcut that opens the bar</span>
-          <input id="hotkey" class="shortcut" readonly autocomplete="off" />
-          <span class="field__help">Click the box, then press the keys you want. Press it again, or <kbd>Esc</kbd> twice, to stop a task. Use your mouse or keyboard and OpenSky pauses until you are done.</span>
+          <span class="field__label" data-i18n="settings.uiLanguage">Interface language</span>
+          <select id="ui_language" class="select">
+            <option value="auto" data-i18n="settings.uiLanguage.auto">Follow system</option>
+            <option value="zh-CN" data-i18n="settings.uiLanguage.zhCN">简体中文</option>
+            <option value="en-US" data-i18n="settings.uiLanguage.enUS">English</option>
+          </select>
         </label>
 
-        <h2 class="behaviour">Voice</h2>
-        <label class="check"><input id="speak_captions" type="checkbox" /> Say captions out loud</label>
-        <p class="field__help" id="speak_missing" hidden>Install the voice first: <code>pip install "opensky[speak]"</code>, then restart OpenSky.</p>
+        <h2 class="behaviour" data-i18n="settings.section.asr">Speech recognition</h2>
+        <label class="field">
+          <span class="field__label" data-i18n="settings.asr.model">Speech model</span>
+          <select id="speech_model" class="select"></select>
+        </label>
+        <div class="asr-row">
+          <span class="badge badge--off" id="asr_status"></span>
+          <div class="asr-actions">
+            <button type="button" class="btn btn--small" id="asr_download" data-action="asr-download" data-i18n="settings.asr.download">Download model</button>
+            <button type="button" class="btn btn--small" id="asr_cancel" data-action="asr-cancel" data-i18n="settings.asr.cancel" hidden>Cancel</button>
+            <button type="button" class="btn btn--small btn--danger" id="asr_delete" data-action="asr-delete" data-i18n="settings.asr.delete" hidden>Delete model</button>
+          </div>
+        </div>
+        <div class="asr-progress" id="asr_progress" hidden>
+          <div class="asr-progress__bar"><div class="asr-progress__fill" id="asr_progress_fill"></div></div>
+          <p class="field__help asr-progress__text" id="asr_progress_text"></p>
+        </div>
+        <div class="asr-grid">
+          <label class="field">
+            <span class="field__label" data-i18n="settings.asr.source">Download source</span>
+            <select id="asr_source" class="select">
+              <option value="modelscope" data-i18n="settings.asr.source.modelscope">ModelScope (recommended in China)</option>
+              <option value="hf_mirror" data-i18n="settings.asr.source.hf_mirror">HF-Mirror</option>
+              <option value="huggingface" data-i18n="settings.asr.source.huggingface">HuggingFace</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label" data-i18n="settings.asr.language">Recognition language</span>
+            <select id="asr_language" class="select">
+              <option value="auto" data-i18n="settings.asr.lang.auto">Auto detect</option>
+              <option value="zh" data-i18n="settings.asr.lang.zh">Chinese</option>
+              <option value="en" data-i18n="settings.asr.lang.en">English</option>
+              <option value="yue" data-i18n="settings.asr.lang.yue">Cantonese</option>
+              <option value="ja" data-i18n="settings.asr.lang.ja">Japanese</option>
+              <option value="ko" data-i18n="settings.asr.lang.ko">Korean</option>
+            </select>
+          </label>
+        </div>
+        <label class="field" id="asr_custom_field" hidden>
+          <span class="field__label" data-i18n="settings.asr.customRepo">Custom repo or local folder</span>
+          <input id="asr_custom_repo" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="settings.asr.customRepoPlaceholder" />
+        </label>
+        <label class="check"><input id="auto_download_asr" type="checkbox" /> <span data-i18n="settings.asr.autoDownload">Automatically download missing speech model on startup</span></label>
+
+        <h2 class="behaviour" data-i18n="settings.section.behaviour">While it works</h2>
+        <label class="field">
+          <span class="field__label"><span data-i18n="settings.cursorSpeed">Cursor speed</span> <output id="speed_out"></output></span>
+          <input id="mouse_speed" type="range" min="0" max="1" step="0.05" />
+        </label>
+        <label class="check"><input id="confirm_all_actions" type="checkbox" /> <span data-i18n="settings.confirmAll">Ask before every click and keystroke</span></label>
+        <label class="check"><input id="grab_selection" type="checkbox" /> <span data-i18n="settings.grabSelection">Send selected text along with the task</span></label>
+        <label class="check"><input id="wake_word" type="checkbox" /> <span data-i18n="settings.wakeWord">Only start a task when I say “Sky” first</span></label>
+        <label class="field">
+          <span class="field__label" data-i18n="settings.microphone">Microphone</span>
+          <select id="microphone" class="select"></select>
+          <span class="field__help" data-i18n="settings.microphone.help">Empty means your system default. If the chosen microphone is unplugged, OpenSky falls back to the default.</span>
+        </label>
+        <label class="field">
+          <span class="field__label" data-i18n="settings.hotkey">Shortcut that opens the bar</span>
+          <input id="hotkey" class="shortcut" readonly autocomplete="off" />
+          <span class="field__help" data-i18n="settings.hotkey.help">Click the box, then press the keys you want. Press it again, or Esc twice, to stop a task. Use your mouse or keyboard and OpenSky pauses until you are done.</span>
+        </label>
+
+        <h2 class="behaviour" data-i18n="settings.section.voice">Voice</h2>
+        <label class="check"><input id="speak_captions" type="checkbox" /> <span data-i18n="settings.speakCaptions">Say captions out loud</span></label>
+        <p class="field__help" id="speak_missing" hidden data-i18n="settings.speakMissing">Install the voice first: pip install "opensky[speak]", then restart OpenSky.</p>
         <fieldset class="voices">
-          <legend class="field__label">Click a name to hear it</legend>
+          <legend class="field__label" data-i18n="settings.voicesLegend">Click a name to hear it</legend>
           <div class="voices__list"></div>
         </fieldset>
 
-        <h2 class="behaviour">Your instructions</h2>
+        <h2 class="behaviour" data-i18n="settings.section.instructions">Your instructions</h2>
         <label class="field">
-          <span class="field__label">Rules OpenSky follows on every task</span>
-          <textarea id="instructions" rows="4" maxlength="4000" spellcheck="true" placeholder="For example: answer in Hindi. Use Chrome for anything on the web."></textarea>
+          <span class="field__label" data-i18n="settings.instructionsLabel">Rules OpenSky follows on every task</span>
+          <textarea id="instructions" rows="4" maxlength="4000" spellcheck="true" data-i18n-placeholder="settings.instructionsPlaceholder" placeholder="For example: answer in Chinese. Use Chrome for anything on the web."></textarea>
         </label>
         <div class="memory">
-          <span class="field__help">OpenSky remembers the conversation until you start a new one.</span>
-          <button type="button" class="btn btn--small" data-action="forget">Forget the conversation</button>
+          <span class="field__help" data-i18n="settings.memoryHelp">OpenSky remembers the conversation until you start a new one.</span>
+          <button type="button" class="btn btn--small" data-action="forget" data-i18n="settings.forget">Forget the conversation</button>
         </div>
       </section>
 
       <footer class="actions">
         <p class="message" role="status"></p>
-        <button type="button" class="btn" data-action="close">Close</button>
-        <button type="submit" class="btn btn--primary">Save</button>
+        <button type="button" class="btn" data-action="close" data-i18n="settings.close">Close</button>
+        <button type="submit" class="btn btn--primary" data-i18n="settings.save">Save</button>
       </footer>
     </form>
     <script type="module" src="/src/ui/settings.ts"></script>

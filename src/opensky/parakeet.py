@@ -1,10 +1,8 @@
 """Speech to text on this PC with NVIDIA Parakeet TDT 0.6B v3, run by ONNX Runtime on the CPU.
 
-It hears commands better than Whisper base.en and is about as quick (see the README for
-the numbers). The model is about 670 MB: it is fetched once, in the background, from one
-pinned revision, and every file is checked against its SHA-256 before it is used. Until
-then the engine keeps using Whisper. After that nothing leaves the PC to transcribe.
-Needs the voice extra (onnx-asr).
+It hears English and European languages well and runs on CPU via onnx-asr. Every file is
+checked against its pinned SHA-256 before it is used. Supports HuggingFace and HF-Mirror
+sources, request timeouts, retries and HTTP Range resume.
 """
 
 from __future__ import annotations
@@ -14,6 +12,8 @@ import io
 import logging
 import os
 import threading
+import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -33,6 +33,9 @@ FILES = {  # name: (bytes, sha256)
 THREADS = 4  # more threads were no faster, measured
 SAMPLE_RATE = 16000
 CHUNK = 1 << 20
+TIMEOUT_SECONDS = 30
+MAX_RETRIES = 3
+USER_AGENT = "OpenSky/0.3"
 
 
 def folder() -> Path:
@@ -55,25 +58,113 @@ def installed() -> bool:
                for name, (size, _) in FILES.items())
 
 
-def install(opener: Callable = urllib.request.urlopen) -> None:
+def file_url(name: str, source: str = "huggingface") -> str:
+    # Parakeet ONNX is hosted on HuggingFace; for ModelScope/HF-Mirror users, route via hf-mirror.com.
+    host = "https://huggingface.co" if source == "huggingface" else "https://hf-mirror.com"
+    return f"{host}/{REPO}/resolve/{REVISION}/{name}"
+
+
+def _default_opener(url: str, headers: dict[str, str] | None = None):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    return urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def install(
+    opener: Callable | None = None,
+    source: str = "huggingface",
+    on_progress: Callable[[int, int, str], None] | None = None,
+    cancel: threading.Event | None = None,
+) -> None:
     """Fetch every missing file, checking its hash; a file that fails the check is never kept."""
     folder().mkdir(parents=True, exist_ok=True)
+    custom_opener = opener is not None
+    total_bytes = sum(size for size, _ in FILES.values())
+    done_before = 0
+    for name, (size, _) in FILES.items():
+        dest = folder() / name
+        if dest.is_file() and dest.stat().st_size == size:
+            done_before += size
+
     for name, (size, sha) in FILES.items():
         dest = folder() / name
         if dest.is_file() and dest.stat().st_size == size:
             continue
         part = dest.with_name(dest.name + ".part")
-        digest = hashlib.sha256()
-        try:
-            with opener(f"https://huggingface.co/{REPO}/resolve/{REVISION}/{name}") as response, open(part, "wb") as out:
-                while chunk := response.read(CHUNK):
-                    out.write(chunk)
-                    digest.update(chunk)
-            if digest.hexdigest() != sha:
-                raise RuntimeError(f"{name} did not match its checksum; not using it")
-            part.replace(dest)  # only a file that passed the check gets its name, so installed() trusts sizes
-        finally:
+        url = file_url(name, source)
+
+        if custom_opener:
+            digest = hashlib.sha256()
+            try:
+                with opener(url) as response, open(part, "wb") as out:
+                    file_done = 0
+                    while chunk := response.read(CHUNK):
+                        if cancel is not None and cancel.is_set():
+                            raise RuntimeError("Download cancelled")
+                        out.write(chunk)
+                        digest.update(chunk)
+                        file_done += len(chunk)
+                        if on_progress:
+                            on_progress(done_before + file_done, total_bytes, name)
+                if digest.hexdigest() != sha:
+                    raise RuntimeError(f"{name} did not match its checksum; not using it")
+                part.replace(dest)
+                done_before += size
+            finally:
+                part.unlink(missing_ok=True)
+            log.info("speech model: %s fetched", name)
+            continue
+
+        # Default resilient downloader: retries + HTTP Range resume on transient errors.
+        last_err: Exception | None = None
+        for attempt in range(MAX_RETRIES):
+            if cancel is not None and cancel.is_set():
+                part.unlink(missing_ok=True)
+                raise RuntimeError("Download cancelled")
+            existing = part.stat().st_size if part.is_file() else 0
+            if existing > size:
+                part.unlink(missing_ok=True)
+                existing = 0
+            headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
+            try:
+                with _default_opener(url, headers) as response:
+                    status = getattr(response, "status", 200)
+                    mode = "ab" if existing > 0 and status == 206 else "wb"
+                    file_done = existing if mode == "ab" else 0
+                    with open(part, mode) as out:
+                        while chunk := response.read(CHUNK):
+                            if cancel is not None and cancel.is_set():
+                                raise RuntimeError("Download cancelled")
+                            out.write(chunk)
+                            file_done += len(chunk)
+                            if on_progress:
+                                on_progress(done_before + file_done, total_bytes, name)
+                last_err = None
+                break
+            except RuntimeError:
+                part.unlink(missing_ok=True)
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last_err = e
+                log.warning("download %s attempt %d/%d failed: %s", name, attempt + 1, MAX_RETRIES, e)
+                if attempt + 1 < MAX_RETRIES:
+                    time.sleep(min(2**attempt, 4))
+        if last_err is not None:
+            raise RuntimeError(f"Failed to download {name} from {source}: {last_err}") from last_err
+
+        actual_sha = _sha256_file(part)
+        if actual_sha != sha:
             part.unlink(missing_ok=True)
+            raise RuntimeError(f"{name} did not match its checksum; not using it")
+        part.replace(dest)
+        done_before += size
         log.info("speech model: %s fetched", name)
 
 

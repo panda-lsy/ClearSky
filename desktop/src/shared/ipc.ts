@@ -8,7 +8,17 @@ export const CHANNELS = {
   ui: 'ui:action', // renderer -> main: window actions
 } as const;
 
-export const ENGINE_REQUESTS = ['hello', 'settings.get', 'settings.save', 'models.list', 'microphones.list'] as const;
+export const ENGINE_REQUESTS = [
+  'hello',
+  'settings.get',
+  'settings.save',
+  'models.list',
+  'microphones.list',
+  'asr.models',
+  'asr.download',
+  'asr.cancel',
+  'asr.delete',
+] as const;
 export const ENGINE_COMMANDS = ['task.run', 'task.stop', 'task.confirm', 'chat.new', 'voice.start', 'voice.stop', 'voice.preview'] as const;
 export const UI_ACTIONS = ['bar:show', 'bar:hide', 'settings:open', 'settings:close'] as const;
 export const BAR_MODES = ['idle', 'working', 'confirm', 'done'] as const;
@@ -33,6 +43,19 @@ export interface Provider {
   has_key: boolean;
 }
 
+export interface AsrModel {
+  id: string;
+  name: string;
+  engine: string;
+  size_mb: number;
+  languages: string[];
+  installed: boolean;
+  runtime_available: boolean;
+  recommended: boolean;
+  downloading: boolean;
+  path: string;
+}
+
 export interface Settings {
   config: {
     provider: string;
@@ -46,10 +69,17 @@ export interface Settings {
     microphone: string;
     speak_captions: boolean;
     speaker_voice: string;
+    ui_language: string;
+    speech_model: string;
+    asr_source: string;
+    asr_language: string;
+    asr_custom_repo: string;
+    auto_download_asr: boolean;
   };
   hotkey: string;
   can_speak: boolean;
   voices: string[];
+  asr_models: AsrModel[];
   providers: Provider[];
   ready: boolean;
 }

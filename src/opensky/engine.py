@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 from typing import Any, Callable
 
-from opensky import __version__, secrets
+from opensky import __version__, asr, secrets
 from opensky.bridges import BACKENDS
 from opensky.config import PRESETS, Config, load_config, save_config
 from opensky.logs import private
@@ -97,20 +97,51 @@ MAX_INSTRUCTIONS = 4000
 PROVIDER_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")  # also a keychain account name and a Settings label
 MIC_STALL_SECONDS = 3.0  # an open microphone sends sound 20 times a second; this long without any, it is gone
 AWAKE_SECONDS = 10  # after "Sky" alone, or the shortcut, the next sentence needs no wake word
-WAKE = re.compile(r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:open\s*sky|sky|skye|skai|skies)\b[\s,.!?:;-]*(.*)$", re.I | re.S)
-YES = re.compile(r"^\s*(?:yes|yeah|yep|yup|allow|do it|go ahead|sure|okay|ok|confirm|approve)\b", re.I)
-NO = re.compile(r"^\s*(?:no|nope|deny|don't|do not|stop|cancel|wait)\b", re.I)
+WAKE = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+|(?:嘿|嗨|你好|喂)[\s,，、]*)?"
+    r"(?:(?:open\s*sky|sky|skye|skai|skies)\b|(?:小天|天际|小空))"
+    r"[\s,.!?:;，。！？：；、-]*(.*)$",
+    re.I | re.S,
+)
+YES = re.compile(
+    r"^\s*(?:(?:yes|yeah|yep|yup|allow|do it|go ahead|sure|okay|ok|confirm|approve)\b"
+    r"|(?:是的|好的|好呀|好吧|可以|允许|确认|同意|没问题|执行|通过|是|好|行))",
+    re.I,
+)
+NO = re.compile(
+    r"^\s*(?:(?:no|nope|deny|don't|do not|stop|cancel|wait)\b"
+    r"|(?:不要|不行|不用|不是|拒绝|取消|算了|停止|等等|不|停|别))",
+    re.I,
+)
 # Closing OpenSky itself names it, so "quit" or "close the tab" never closes the app.
-QUIT = re.compile(r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:"
-                  r"(?:open\s*sky|sky)[\s,]+(?:please\s+)?(?:quit|exit|shut\s+down|close\s+yourself|turn\s+off)"
-                  r"|(?:please\s+)?(?:quit|exit|close|shut\s+down|turn\s+off)\s+open\s*sky"
-                  r")[\s.!]*$", re.I)
+QUIT = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+|(?:嘿|嗨|你好)[\s,，、]*)?(?:"
+    r"(?:open\s*sky|sky)[\s,]+(?:please\s+)?(?:quit|exit|shut\s+down|close\s+yourself|turn\s+off)"
+    r"|(?:please\s+)?(?:quit|exit|close|shut\s+down|turn\s+off)\s+open\s*sky"
+    r"|(?:请)?(?:退出|关闭|关掉)\s*(?:open\s*sky|sky|小天|天际)"
+    r"|(?:open\s*sky|sky|小天|天际)[\s,，]*(?:请)?(?:退出|关闭|关掉)"
+    r")[\s.!。！]*$",
+    re.I,
+)
+UI_LANGUAGES = ("auto", "zh-CN", "en-US")
 
 
 def _voice(value, current: str) -> str:
     if value not in (*VOICES, current):  # current: one set by hand in the config file
         raise ValueError(f"unknown voice {value!r}")
     return value
+
+
+def _ui_language(value, current: str) -> str:
+    raw = str(value or current or "auto").strip()
+    return raw if raw in UI_LANGUAGES else "auto"
+
+
+def _speech_model(value, current: str) -> str:
+    mid = asr.normalize_model_id(str(value or current or "").strip())
+    if mid not in asr.CATALOG:
+        raise ValueError(f"unknown speech model {value!r}")
+    return mid
 
 
 def _instructions(value) -> str:
@@ -120,8 +151,11 @@ def _instructions(value) -> str:
     return text
 
 
-SETTABLE = ("provider", "model", "base_url", "mouse_speed", "confirm_all_actions", "grab_selection", "wake_word",
-            "instructions", "microphone", "speak_captions", "speaker_voice")
+SETTABLE = (
+    "provider", "model", "base_url", "mouse_speed", "confirm_all_actions", "grab_selection", "wake_word",
+    "instructions", "microphone", "speak_captions", "speaker_voice",
+    "ui_language", "speech_model", "asr_source", "asr_language", "asr_custom_repo", "auto_download_asr",
+)
 
 
 def providers(cfg: Config | None = None) -> list[dict]:
@@ -181,6 +215,9 @@ class Engine:
     _listen_lock: threading.Lock = field(default_factory=threading.Lock)  # listen/stop never overlap
     _confirm: threading.Event = field(default_factory=threading.Event)
     _confirm_ok: bool = False
+    _asr_lock: threading.Lock = field(default_factory=threading.Lock)
+    _asr_cancel: threading.Event | None = None
+    _asr_downloading: str | None = None
 
     # -- protocol --------------------------------------------------------------
 
@@ -218,13 +255,24 @@ class Engine:
     # -- commands ----------------------------------------------------------------
 
     def hello(self, _msg: dict) -> dict:
-        return {"version": __version__, "ready": is_ready(self.cfg), "voice": self.recorder is not None,
-                "listening": self.recording}
+        return {
+            "version": __version__,
+            "ready": is_ready(self.cfg),
+            "voice": self.recorder is not None,
+            "listening": self.recording,
+            "ui_language": self.cfg.ui_language,
+        }
 
     def get_settings(self, _msg: dict) -> dict:
-        return {"config": {k: getattr(self.cfg, k) for k in SETTABLE}, "hotkey": self.cfg.hotkey,
-                "providers": providers(self.cfg), "can_speak": self.speaker is not None, "voices": list(VOICES),
-                "ready": is_ready(self.cfg)}
+        return {
+            "config": {k: getattr(self.cfg, k) for k in SETTABLE},
+            "hotkey": self.cfg.hotkey,
+            "providers": providers(self.cfg),
+            "can_speak": self.speaker is not None,
+            "voices": list(VOICES),
+            "asr_models": asr.list_models(self.cfg, self._asr_downloading),
+            "ready": is_ready(self.cfg),
+        }
 
     def save_settings(self, msg: dict) -> dict:
         provider = msg.get("provider")
@@ -234,6 +282,8 @@ class Engine:
             raise ValueError('"stt" is reserved for speech-to-text credentials')
         cfg = self.cfg
         old_microphone = cfg.microphone
+        old_ui_language = cfg.ui_language
+        old_asr_key = (cfg.speech_model, cfg.asr_language, cfg.asr_custom_repo)
         changes = {  # every field is checked before any of them changes
             "provider": provider,
             "hotkey": _hotkey(msg["hotkey"]) if msg.get("hotkey") else cfg.hotkey,
@@ -247,6 +297,12 @@ class Engine:
             "microphone": str(msg.get("microphone", cfg.microphone) or "").strip(),
             "speak_captions": bool(msg.get("speak_captions", cfg.speak_captions)),
             "speaker_voice": _voice(msg.get("speaker_voice", cfg.speaker_voice), cfg.speaker_voice),
+            "ui_language": _ui_language(msg.get("ui_language", cfg.ui_language), cfg.ui_language),
+            "speech_model": _speech_model(msg.get("speech_model", cfg.speech_model), cfg.speech_model),
+            "asr_source": asr.normalize_source(msg.get("asr_source", cfg.asr_source)),
+            "asr_language": asr.normalize_language(msg.get("asr_language", cfg.asr_language)),
+            "asr_custom_repo": str(msg.get("asr_custom_repo", cfg.asr_custom_repo) or "").strip(),
+            "auto_download_asr": bool(msg.get("auto_download_asr", cfg.auto_download_asr)),
         }
         key = (msg.get("api_key") or "").strip()
         if key and provider not in BACKENDS and not secrets.set_key(provider, key):
@@ -259,6 +315,12 @@ class Engine:
                 self.hush()
         self.save(self.cfg)
         self.on_saved(self.cfg)
+        if cfg.ui_language != old_ui_language:
+            self.emit({"type": "locale.changed", "ui_language": cfg.ui_language})
+        if (cfg.speech_model, cfg.asr_language, cfg.asr_custom_repo) != old_asr_key and self.recorder is not None:
+            self.reload_transcriber()
+            if self.transcribe is not None and not self.recording and not self.muted:
+                self.listen()
         if cfg.microphone != old_microphone and self.recording and not self.muted:
             self._end_listening()  # reopen on the newly chosen microphone, no restart needed
             if self.recorder is not None:
@@ -409,8 +471,11 @@ class Engine:
         self.muted = False
         if self.recording:
             return
-        if self.recorder is None or self.transcribe is None:
+        if self.recorder is None:
             self.emit({"type": "status", "text": 'Voice needs: pip install "opensky[voice]"'})
+            return
+        if self.transcribe is None:
+            self.emit({"type": "status", "text": "Download a speech model in Settings to use voice"})
             return
         self.early = None  # nothing heard before this start belongs to its first sentence
         self.recording = True
@@ -506,7 +571,7 @@ class Engine:
             if answer is None:
                 self.run_task({"text": text})
                 return
-            rest = text[answer.end():].strip(" ,.!?")
+            rest = text[answer.end():].strip(" ,.!?，。！？、")
             if NO.match(text) and rest:  # "no, write to Alex": deny, and say what to do instead
                 self.run_task({"text": rest})
             self.confirm_answer({"ok": bool(YES.match(text))})
@@ -552,12 +617,104 @@ class Engine:
         return self._confirm_ok and not (self.agent and self.agent.stop_event.is_set())
 
 
+    # -- ASR model management --------------------------------------------------
+
+    def reload_transcriber(self) -> bool:
+        """Load the configured ASR model if installed locally (or cloud), without triggering downloads."""
+        transcribe_fn, warm_fn, label = asr.make_transcriber(self.cfg)
+        self.transcribe = transcribe_fn
+        if transcribe_fn is None:
+            log.info("speech to text not ready: %s", label)
+            return False
+        log.info("speech to text: %s", label)
+        if warm_fn is not None:
+            threading.Thread(target=_quietly, args=(warm_fn,), daemon=True).start()
+        return True
+
+    def list_asr_models(self, _msg: dict) -> list[dict]:
+        return asr.list_models(self.cfg, self._asr_downloading)
+
+    def download_asr_model(self, msg: dict) -> dict:
+        mid = _speech_model(msg.get("model", self.cfg.speech_model), self.cfg.speech_model)
+        source = asr.normalize_source(msg.get("source", self.cfg.asr_source))
+        custom_repo = str(msg.get("custom_repo", self.cfg.asr_custom_repo) or "").strip()
+        with self._asr_lock:
+            if self._asr_downloading is not None:
+                return {"started": False, "model": self._asr_downloading}
+            cancel = threading.Event()
+            self._asr_cancel = cancel
+            self._asr_downloading = mid
+
+        def _run() -> None:
+            last_emit = 0.0
+
+            def on_progress(done: int, total: int, filename: str) -> None:
+                nonlocal last_emit
+                now = time.monotonic()
+                if now - last_emit < 0.12 and done < total:
+                    return
+                last_emit = now
+                pct = min(100, int(done * 100 / total)) if total > 0 else 0
+                self.emit({
+                    "type": "asr.progress",
+                    "model": mid,
+                    "status": "downloading",
+                    "done": done,
+                    "total": total,
+                    "percent": pct,
+                    "file": filename,
+                })
+
+            self.emit({"type": "asr.progress", "model": mid, "status": "downloading", "done": 0, "total": 0, "percent": 0, "file": ""})
+            try:
+                asr.download_model(mid, source=source, custom_repo=custom_repo, on_progress=on_progress, cancel=cancel)
+                self.emit({"type": "asr.progress", "model": mid, "status": "done", "done": 1, "total": 1, "percent": 100, "file": ""})
+                if mid == asr.normalize_model_id(self.cfg.speech_model):
+                    if self.reload_transcriber() and self.recorder is not None and not self.recording and not self.muted:
+                        self.listen()
+            except Exception as e:
+                if cancel.is_set():
+                    self.emit({"type": "asr.progress", "model": mid, "status": "cancelled", "error": ""})
+                else:
+                    log.warning("ASR download failed for %s: %s", mid, e)
+                    self.emit({"type": "asr.progress", "model": mid, "status": "error", "error": str(e)})
+            finally:
+                with self._asr_lock:
+                    self._asr_downloading = None
+                    self._asr_cancel = None
+
+        threading.Thread(target=_run, daemon=True).start()
+        return {"started": True, "model": mid}
+
+    def cancel_asr_download(self, _msg: dict) -> dict:
+        with self._asr_lock:
+            if self._asr_cancel is None:
+                return {"cancelled": False}
+            self._asr_cancel.set()
+            return {"cancelled": True}
+
+    def delete_asr_model(self, msg: dict) -> dict:
+        mid = _speech_model(msg.get("model", self.cfg.speech_model), self.cfg.speech_model)
+        custom_repo = str(msg.get("custom_repo", self.cfg.asr_custom_repo) or "").strip()
+        with self._asr_lock:
+            if self._asr_downloading == mid and self._asr_cancel is not None:
+                self._asr_cancel.set()
+        deleted = asr.delete_model(mid, custom_repo)
+        if mid == asr.normalize_model_id(self.cfg.speech_model):
+            self.reload_transcriber()
+        return {"deleted": deleted, "models": asr.list_models(self.cfg, self._asr_downloading)}
+
+
 COMMANDS: dict[str, Callable[[Engine, dict], Any]] = {
     "hello": Engine.hello,
     "settings.get": Engine.get_settings,
     "settings.save": Engine.save_settings,
     "models.list": Engine.list_models,
     "microphones.list": Engine.list_microphones,
+    "asr.models": Engine.list_asr_models,
+    "asr.download": Engine.download_asr_model,
+    "asr.cancel": Engine.cancel_asr_download,
+    "asr.delete": Engine.delete_asr_model,
     "task.run": Engine.run_task,
     "task.stop": Engine.stop,
     "task.confirm": Engine.confirm_answer,
@@ -570,41 +727,16 @@ COMMANDS: dict[str, Callable[[Engine, dict], Any]] = {
 
 
 def _wire_voice(engine: Engine) -> None:
-    """Microphone plus the best transcriber available: Parakeet on this PC, Whisper on this PC while
-    Parakeet downloads, else the provider's API."""
-    from opensky import parakeet, voice
+    """Attach the microphone and load the configured ASR model without unsolicited background downloads."""
+    from opensky import voice
 
     if not voice.available():
         return
-    if voice.local_available():
-        whisper = voice.LocalWhisper()
-        engine.transcribe = whisper.transcribe
-        threading.Thread(target=_quietly, args=(whisper.warm,), daemon=True).start()
-    else:
-        from opensky.llm import make_stt_client
-
-        def cloud(wav: bytes) -> str:
-            return voice.transcribe(make_stt_client(engine.cfg), engine.cfg.stt_model, wav)
-
-        engine.transcribe = cloud
-    if engine.cfg.speech_model == "parakeet" and parakeet.runtime_available():  # takes over once it is ready
-        threading.Thread(target=_quietly, args=(lambda: _use_parakeet(engine),), daemon=True).start()
     engine.recorder = voice.Recorder(engine.cfg.microphone)
     if engine.speaker is not None:
         engine.recorder.deaf = lambda: engine.speaker.speaking
-
-
-def _use_parakeet(engine: Engine) -> None:
-    """Fetch Parakeet if it is missing, load it, and take over from Whisper for the next sentence."""
-    from opensky import parakeet
-
-    if not parakeet.installed():
-        log.info("fetching the Parakeet speech model (about 670 MB, once)")
-        parakeet.install()
-    model = parakeet.Parakeet()
-    model.warm()
-    engine.transcribe = model.transcribe
-    log.info("speech to text: %s", model.name)
+    if not engine.reload_transcriber() and engine.cfg.auto_download_asr:
+        engine.download_asr_model({"model": engine.cfg.speech_model})
 
 
 def _quietly(fn: Callable[[], Any]) -> None:

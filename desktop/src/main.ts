@@ -14,6 +14,7 @@ import {
   type EngineEvent,
   type Payload,
 } from './shared/ipc';
+import { resolveLocale, t, type Locale } from './shared/i18n';
 
 if (started || !app.requestSingleInstanceLock()) app.quit();
 
@@ -30,8 +31,10 @@ let overlay: BrowserWindow | null = null;
 let settings: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let barMode: BarMode = 'idle';
+let uiLanguage = 'auto';
 let quitting = false; // only Quit, or "Quit OpenSky", ends the app; nothing else closes its windows
 const engine = new Engine(engineCommand());
+const currentLocale = (): Locale => resolveLocale(uiLanguage, app.getLocale());
 const hideFromCapture = !process.env.OPENSKY_SHOW_IN_CAPTURE; // set it to take screenshots of OpenSky itself
 
 const asset = (name: string) =>
@@ -232,7 +235,15 @@ function openSettings(): void {
     return;
   }
   settings = create(
-    { width: 880, height: 680, minWidth: 760, minHeight: 560, title: 'OpenSky settings', autoHideMenuBar: true, backgroundColor: '#fbf8f1' },
+    {
+      width: 880,
+      height: 680,
+      minWidth: 760,
+      minHeight: 560,
+      title: t(currentLocale(), 'settings.windowTitle'),
+      autoHideMenuBar: true,
+      backgroundColor: '#fbf8f1',
+    },
     'settings',
   );
   settings.once('ready-to-show', () => settings?.show());
@@ -242,25 +253,43 @@ function openSettings(): void {
   });
 }
 
-function createTray(): void {
-  const image = nativeImage.createFromPath(asset('tray.png')).resize({ width: 16, height: 16 });
-  tray = new Tray(image);
-  tray.setToolTip('OpenSky');
+function refreshTrayMenu(): void {
+  if (!tray) return;
+  const loc = currentLocale();
+  tray.setToolTip(t(loc, 'app.name'));
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Open OpenSky', click: () => showBar() },
-      { label: 'Settings', click: openSettings },
+      { label: t(loc, 'tray.open'), click: () => showBar() },
+      { label: t(loc, 'tray.settings'), click: openSettings },
       {
-        label: 'Start with Windows',
+        label: t(loc, 'tray.autostart'),
         type: 'checkbox',
         checked: startsWithWindows(),
         enabled: installed, // a copy that is not installed has nothing to start
         click: (item) => setStartWithWindows(item.checked),
       },
       { type: 'separator' },
-      { label: 'Quit OpenSky', click: () => app.quit() },
+      { label: t(loc, 'tray.quit'), click: () => app.quit() },
     ]),
   );
+}
+
+function applyLocale(next: string): void {
+  uiLanguage = next || 'auto';
+  const loc = currentLocale();
+  refreshTrayMenu();
+  if (settings && !settings.isDestroyed()) settings.setTitle(t(loc, 'settings.windowTitle'));
+  if (beacon && !beacon.isDestroyed()) beacon.setTitle(t(loc, 'beacon.windowTitle'));
+  const evt = { type: 'locale.changed', ui_language: uiLanguage };
+  deliver(bar, evt);
+  deliver(beacon, evt);
+  deliver(settings, evt);
+}
+
+function createTray(): void {
+  const image = nativeImage.createFromPath(asset('tray.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(image);
+  refreshTrayMenu();
   tray.on('click', () => showBar());
 }
 
@@ -299,7 +328,15 @@ function route(event: EngineEvent): void {
       deliver(beacon, event);
       return;
     case 'ready':
+      if (typeof event.ui_language === 'string') applyLocale(event.ui_language);
       if (!event.ready) openSettings();
+      return;
+    case 'locale.changed':
+      applyLocale(String(event.ui_language ?? 'auto'));
+      return;
+    case 'asr.progress':
+      deliver(settings, event);
+      deliver(bar, event);
       return;
     case 'quit': // the user said "Quit OpenSky"
       app.quit();

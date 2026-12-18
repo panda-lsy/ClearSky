@@ -100,6 +100,13 @@ def no_keychain(monkeypatch):
     return store
 
 
+@pytest.fixture(autouse=True)
+def clean_opensky_env(monkeypatch):
+    """Isolate tests from developer OPENSKY_* overrides in the host shell."""
+    for name in ("OPENSKY_PROVIDER", "OPENSKY_API_KEY", "OPENSKY_BASE_URL", "OPENSKY_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def executor():
     return FakeExecutor()

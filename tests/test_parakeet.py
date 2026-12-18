@@ -1,5 +1,6 @@
 import hashlib
 import io
+import threading
 
 import pytest
 
@@ -39,3 +40,24 @@ def test_a_file_that_fails_its_checksum_is_never_kept(files):
         parakeet.install(opener(tampered))
     assert not parakeet.installed()
     assert not list(parakeet.folder().glob("*.part"))
+
+
+def test_file_url_respects_source():
+    assert parakeet.file_url("a.json", "huggingface").startswith("https://huggingface.co/")
+    assert parakeet.file_url("a.json", "hf_mirror").startswith("https://hf-mirror.com/")
+    assert parakeet.file_url("a.json", "modelscope").startswith("https://hf-mirror.com/")
+
+
+def test_install_reports_progress_and_supports_cancel(files):
+    progress = []
+    parakeet.install(opener(files), on_progress=lambda done, total, name: progress.append((done, total, name)))
+    assert progress and progress[-1][0] == progress[-1][1]
+
+    # Re-test cancellation on a fresh folder
+    for p in parakeet.folder().iterdir():
+        p.unlink()
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(RuntimeError, match="cancelled"):
+        parakeet.install(opener(files), cancel=cancel)
+    assert not parakeet.installed()

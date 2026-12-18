@@ -1,22 +1,23 @@
 import './fonts';
 import './settings.css';
 import logo from '../logo.svg';
-import type { Provider, Settings } from '../shared/ipc';
+import { applyI18n, resolveLocale, t, type Locale, type MessageKey } from '../shared/i18n';
+import type { AsrModel, Provider, Settings } from '../shared/ipc';
 
 const INSTALL: Record<string, string> = {
   chatgpt: 'https://github.com/openai/codex',
   opencode: 'https://opencode.ai',
   'gemini-cli': 'https://github.com/google-gemini/gemini-cli',
 };
-const LEAD: Record<Provider['kind'], string> = {
-  plan: 'Uses the subscription you already pay for through its official command-line tool. No API key and no extra bill. Slower per step than an API key.',
-  api: 'Pay per use with an API key from the provider. The fastest option.',
-  local: 'Runs on this PC with no account. Needs a vision model and a decent GPU.',
+const LEAD_KEY: Record<Provider['kind'], MessageKey> = {
+  plan: 'settings.lead.plan',
+  api: 'settings.lead.api',
+  local: 'settings.lead.local',
 };
-const GROUPS: [Provider['kind'], string][] = [
-  ['plan', 'A plan you already have'],
-  ['api', 'API key'],
-  ['local', 'On this PC'],
+const GROUPS: [Provider['kind'], MessageKey][] = [
+  ['plan', 'settings.group.plan'],
+  ['api', 'settings.group.api'],
+  ['local', 'settings.group.local'],
 ];
 
 const api = window.opensky;
@@ -29,11 +30,28 @@ const baseInput = $<HTMLInputElement>('#base_url');
 const speed = $<HTMLInputElement>('#mouse_speed');
 const hotkey = $<HTMLInputElement>('#hotkey');
 const microphone = $<HTMLSelectElement>('#microphone');
+const uiLanguage = $<HTMLSelectElement>('#ui_language');
+const speechModel = $<HTMLSelectElement>('#speech_model');
+const asrSource = $<HTMLSelectElement>('#asr_source');
+const asrLanguage = $<HTMLSelectElement>('#asr_language');
+const asrCustomField = $('#asr_custom_field');
+const asrCustomRepo = $<HTMLInputElement>('#asr_custom_repo');
+const autoDownloadAsr = $<HTMLInputElement>('#auto_download_asr');
+const asrStatus = $('#asr_status');
+const asrDownloadBtn = $<HTMLButtonElement>('#asr_download');
+const asrCancelBtn = $<HTMLButtonElement>('#asr_cancel');
+const asrDeleteBtn = $<HTMLButtonElement>('#asr_delete');
+const asrProgress = $('#asr_progress');
+const asrProgressFill = $('#asr_progress_fill');
+const asrProgressText = $('#asr_progress_text');
 const message = $('.message');
 $<HTMLImageElement>('.top__logo').src = logo;
 
 let settings: Settings | null = null;
 let selected: Provider;
+let locale: Locale = resolveLocale('auto');
+let asrModels: AsrModel[] = [];
+let downloadingModel: string | null = null;
 
 function say(text: string, tone: 'ok' | 'error' | '' = ''): void {
   message.textContent = text;
@@ -41,12 +59,21 @@ function say(text: string, tone: 'ok' | 'error' | '' = ''): void {
 }
 
 function speedLabel(value: number): string {
-  if (value === 0) return 'instant';
-  return value < 0.25 ? 'quick' : value < 0.5 ? 'easy to follow' : 'slow';
+  if (value === 0) return t(locale, 'settings.speed.instant');
+  return value < 0.25 ? t(locale, 'settings.speed.quick') : value < 0.5 ? t(locale, 'settings.speed.medium') : t(locale, 'settings.speed.slow');
 }
 
 /** bill_boerst -> Bill Boerst */
 const voiceLabel = (name: string) => name.replace(/(^|_)(\w)/g, (_, gap: string, letter: string) => (gap && ' ') + letter.toUpperCase());
+
+function applyLanguage(setting: string): void {
+  locale = resolveLocale(setting);
+  applyI18n(locale);
+  document.title = t(locale, 'settings.windowTitle');
+  $('#speed_out').textContent = speedLabel(Number(speed.value));
+  renderAsrModels();
+  if (settings && selected) select(selected);
+}
 
 function renderVoices(voices: string[], current: string): void {
   const names = voices.includes(current) ? voices : [current, ...voices];
@@ -66,12 +93,71 @@ function renderVoices(voices: string[], current: string): void {
   );
 }
 
+function renderAsrModels(): void {
+  if (!asrModels.length) return;
+  const chosen = speechModel.value || settings?.config.speech_model || 'sensevoice-small-int8';
+  const options = asrModels.map((m) => {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    const sizePart = m.size_mb > 0 ? ` (~${m.size_mb} MB)` : '';
+    const recPart = m.recommended ? ` · ${t(locale, 'settings.asr.recommended')}` : '';
+    const instPart = m.engine !== 'cloud' && m.installed ? ` ✓` : '';
+    opt.textContent = `${m.name}${sizePart}${recPart}${instPart}`;
+    return opt;
+  });
+  speechModel.replaceChildren(...options);
+  speechModel.value = asrModels.some((m) => m.id === chosen) ? chosen : asrModels[0].id;
+  updateAsrControls();
+}
+
+function currentAsrModel(): AsrModel | undefined {
+  return asrModels.find((m) => m.id === speechModel.value);
+}
+
+function updateAsrControls(): void {
+  const model = currentAsrModel();
+  if (!model) return;
+  asrCustomField.hidden = model.id !== 'custom';
+  const isDownloadingThis = downloadingModel === model.id || model.downloading;
+  const isDownloadingAny = downloadingModel !== null;
+
+  if (model.engine === 'cloud') {
+    asrStatus.textContent = t(locale, 'settings.asr.status.cloud');
+    asrStatus.className = 'badge';
+    asrDownloadBtn.hidden = true;
+    asrCancelBtn.hidden = true;
+    asrDeleteBtn.hidden = true;
+    asrProgress.hidden = true;
+    return;
+  }
+
+  if (!model.runtime_available) {
+    asrStatus.textContent = t(locale, 'settings.asr.status.noRuntime');
+    asrStatus.className = 'badge badge--off';
+  } else if (isDownloadingThis) {
+    asrStatus.textContent = t(locale, 'settings.asr.downloading');
+    asrStatus.className = 'badge badge--off';
+  } else if (model.installed) {
+    asrStatus.textContent = t(locale, 'settings.asr.status.installed');
+    asrStatus.className = 'badge';
+  } else {
+    asrStatus.textContent = t(locale, 'settings.asr.status.notInstalled');
+    asrStatus.className = 'badge badge--off';
+  }
+
+  asrDownloadBtn.hidden = isDownloadingThis || model.installed;
+  asrDownloadBtn.disabled = isDownloadingAny || !model.runtime_available;
+  asrCancelBtn.hidden = !isDownloadingThis;
+  asrDeleteBtn.hidden = !model.installed || isDownloadingThis;
+  if (!isDownloadingThis) asrProgress.hidden = true;
+}
+
 function renderNav(): void {
   if (!settings) return;
   nav.replaceChildren();
-  for (const [kind, title] of GROUPS) {
+  for (const [kind, titleKey] of GROUPS) {
     const heading = document.createElement('h3');
-    heading.textContent = title;
+    heading.textContent = t(locale, titleKey);
     nav.append(heading);
     for (const provider of settings.providers.filter((p) => p.kind === kind)) {
       const button = document.createElement('button');
@@ -87,7 +173,13 @@ function renderNav(): void {
       if (provider.kind !== 'local') {
         const mark = document.createElement('span');
         mark.className = ready ? 'provider__mark' : 'provider__mark provider__mark--off';
-        mark.textContent = ready ? (provider.kind === 'plan' ? 'installed' : 'key saved') : provider.kind === 'plan' ? 'not installed' : '';
+        mark.textContent = ready
+          ? provider.kind === 'plan'
+            ? t(locale, 'settings.mark.installed')
+            : t(locale, 'settings.mark.keySaved')
+          : provider.kind === 'plan'
+            ? t(locale, 'settings.mark.notInstalled')
+            : '';
         button.append(mark);
       }
       nav.append(button);
@@ -100,13 +192,13 @@ function select(provider: Provider): void {
   const current = provider.id === settings?.config.provider;
   form.dataset.kind = provider.kind;
   $('.detail__title').textContent = provider.label;
-  $('.detail__lead').textContent = LEAD[provider.kind];
+  $('.detail__lead').textContent = t(locale, LEAD_KEY[provider.kind]);
   modelInput.value = current ? (settings?.config.model ?? '') : '';
-  modelInput.placeholder = provider.default_model || 'Default model';
+  modelInput.placeholder = provider.default_model || t(locale, 'settings.model.defaultPlaceholder');
   baseInput.value = current ? (settings?.config.base_url ?? '') : '';
   baseInput.placeholder = provider.base_url || 'https://';
   keyInput.value = '';
-  keyInput.placeholder = provider.has_key ? 'Saved in your credential store. Paste a new key to replace it.' : 'Paste your key';
+  keyInput.placeholder = provider.has_key ? t(locale, 'settings.apiKey.placeholderSaved') : t(locale, 'settings.apiKey.placeholderNew');
   $<HTMLDataListElement>('#models').replaceChildren();
 
   const help = $('.key-help');
@@ -118,12 +210,12 @@ function select(provider: Provider): void {
     link.target = '_blank';
     link.rel = 'noreferrer';
     link.textContent = site;
-    help.append('Get a key at ', link, provider.help.slice(site.length));
+    help.append(t(locale, 'settings.apiKey.getAt'), link, provider.help.slice(site.length));
   } else help.textContent = provider.help;
 
   if (provider.kind === 'plan') {
     const badge = $('.badge');
-    badge.textContent = provider.installed ? 'Installed' : 'Not installed';
+    badge.textContent = provider.installed ? t(locale, 'settings.badge.installed') : t(locale, 'settings.badge.notInstalled');
     badge.className = provider.installed ? 'badge' : 'badge badge--off';
     $<HTMLAnchorElement>('.detail__install').href = INSTALL[provider.id] ?? 'https://abhishek764.github.io/opensky/';
     $('.sign-in').textContent = provider.sign_in;
@@ -139,20 +231,45 @@ async function loadMicrophones(chosen: string): Promise<void> {
   } catch {
     names = []; // voice support missing: the default choice still saves fine
   }
-  const options = [Object.assign(document.createElement('option'), { value: '', textContent: 'System default' })];
+  const options = [Object.assign(document.createElement('option'), { value: '', textContent: t(locale, 'settings.microphone.default') })];
   for (const name of names) options.push(Object.assign(document.createElement('option'), { value: name, textContent: name }));
   if (chosen && !names.includes(chosen)) {
-    // Keep a saved choice that is currently unplugged instead of silently dropping it.
-    options.push(Object.assign(document.createElement('option'), { value: chosen, textContent: `${chosen} (not connected)` }));
+    options.push(
+      Object.assign(document.createElement('option'), { value: chosen, textContent: `${chosen}${t(locale, 'settings.microphone.disconnected')}` }),
+    );
   }
   microphone.replaceChildren(...options);
   microphone.value = chosen;
+}
+
+async function refreshAsrModels(): Promise<void> {
+  try {
+    asrModels = (await api.request('asr.models')) as AsrModel[];
+    downloadingModel = asrModels.find((m) => m.downloading)?.id ?? null;
+    renderAsrModels();
+  } catch {
+    // ignore
+  }
 }
 
 async function load(): Promise<void> {
   const loaded = (await api.request('settings.get')) as Settings;
   settings = loaded;
   const { config } = loaded;
+  locale = resolveLocale(config.ui_language);
+  applyI18n(locale);
+  document.title = t(locale, 'settings.windowTitle');
+
+  uiLanguage.value = config.ui_language || 'auto';
+  asrSource.value = config.asr_source || 'modelscope';
+  asrLanguage.value = config.asr_language || 'auto';
+  asrCustomRepo.value = config.asr_custom_repo || '';
+  autoDownloadAsr.checked = Boolean(config.auto_download_asr);
+  asrModels = loaded.asr_models ?? [];
+  downloadingModel = asrModels.find((m) => m.downloading)?.id ?? null;
+  speechModel.value = config.speech_model || 'sensevoice-small-int8';
+  renderAsrModels();
+
   speed.value = String(config.mouse_speed);
   $('#speed_out').textContent = speedLabel(config.mouse_speed);
   $<HTMLInputElement>('#confirm_all_actions').checked = config.confirm_all_actions;
@@ -167,7 +284,7 @@ async function load(): Promise<void> {
   await loadMicrophones(config.microphone ?? '');
   setHotkey(loaded.hotkey);
   select(loaded.providers.find((p) => p.id === config.provider) ?? loaded.providers[0]);
-  if (!loaded.ready) say('Pick a provider and save to get started.');
+  if (!loaded.ready) say(t(locale, 'settings.msg.pickProvider'));
 }
 
 const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta']);
@@ -199,15 +316,15 @@ hotkey.addEventListener('keydown', (event) => {
   const key = keyName(event);
   const mods = [event.ctrlKey && '<ctrl>', event.altKey && '<alt>', event.shiftKey && '<shift>', event.metaKey && '<cmd>'].filter(Boolean);
   if (!key || !mods.length) {
-    say('Hold Ctrl, Alt, Shift or Win and press a letter, number, F-key or Space.', 'error');
+    say(t(locale, 'settings.msg.hotkeyInvalid'), 'error');
     return;
   }
   setHotkey([...mods, key].join('+'));
-  say('New shortcut. Save to use it.');
+  say(t(locale, 'settings.msg.hotkeyNew'));
 });
 
 async function fetchModels(): Promise<void> {
-  say('Asking the provider for its models…');
+  say(t(locale, 'settings.msg.fetchingModels'));
   try {
     const models = (await api.request('models.list', {
       provider: selected.id,
@@ -216,16 +333,58 @@ async function fetchModels(): Promise<void> {
     })) as string[];
     const list = $<HTMLDataListElement>('#models');
     list.replaceChildren(...models.map((id) => Object.assign(document.createElement('option'), { value: id })));
-    say(models.length ? `${models.length} models. Start typing to pick one.` : 'The provider listed no models.', models.length ? 'ok' : '');
+    say(models.length ? t(locale, 'settings.msg.modelsCount', { n: models.length }) : t(locale, 'settings.msg.modelsEmpty'), models.length ? 'ok' : '');
   } catch (error) {
-    say(`Could not list models: ${(error as Error).message}`, 'error');
+    say(`${t(locale, 'settings.msg.modelsError')}${(error as Error).message}`, 'error');
+  }
+}
+
+async function startAsrDownload(): Promise<void> {
+  const model = speechModel.value;
+  try {
+    downloadingModel = model;
+    asrProgress.hidden = false;
+    asrProgressFill.style.width = '0%';
+    asrProgressText.textContent = t(locale, 'settings.asr.downloading');
+    updateAsrControls();
+    await api.request('asr.download', {
+      model,
+      source: asrSource.value,
+      custom_repo: asrCustomRepo.value,
+    });
+  } catch (error) {
+    downloadingModel = null;
+    updateAsrControls();
+    say(`${t(locale, 'settings.asr.downloadFailed')}${(error as Error).message}`, 'error');
+  }
+}
+
+async function cancelAsrDownload(): Promise<void> {
+  try {
+    await api.request('asr.cancel');
+  } catch {
+    // ignore
+  }
+}
+
+async function deleteAsrModel(): Promise<void> {
+  try {
+    const res = (await api.request('asr.delete', {
+      model: speechModel.value,
+      custom_repo: asrCustomRepo.value,
+    })) as { deleted: boolean; models: AsrModel[] };
+    asrModels = res.models ?? asrModels;
+    renderAsrModels();
+    if (res.deleted) say(t(locale, 'settings.asr.deleted'), 'ok');
+  } catch (error) {
+    say((error as Error).message, 'error');
   }
 }
 
 async function save(): Promise<void> {
   const button = $<HTMLButtonElement>('button[type="submit"]');
   button.disabled = true;
-  say('Saving…');
+  say(t(locale, 'settings.msg.saving'));
   try {
     const result = (await api.request('settings.save', {
       provider: selected.id,
@@ -241,10 +400,20 @@ async function save(): Promise<void> {
       instructions: $<HTMLTextAreaElement>('#instructions').value,
       microphone: microphone.value,
       hotkey: hotkey.dataset.value ?? '',
+      ui_language: uiLanguage.value,
+      speech_model: speechModel.value,
+      asr_source: asrSource.value,
+      asr_language: asrLanguage.value,
+      asr_custom_repo: asrCustomRepo.value,
+      auto_download_asr: autoDownloadAsr.checked,
     })) as { ready: boolean };
     await load();
     say(
-      result.ready ? 'Saved. Press the hotkey and tell OpenSky what to do.' : selected.kind === 'plan' ? 'Saved. Install the tool and sign in, then it is ready.' : 'Saved, but this provider still needs a key.',
+      result.ready
+        ? t(locale, 'settings.msg.savedReady')
+        : selected.kind === 'plan'
+          ? t(locale, 'settings.msg.savedPlan')
+          : t(locale, 'settings.msg.savedNeedKey'),
       result.ready ? 'ok' : 'error',
     );
   } catch (error) {
@@ -260,9 +429,44 @@ $('.voices__list').addEventListener('click', (event) => {
 });
 
 api.onEvent((event) => {
-  if (event.type !== 'preview') return;
-  const voice = document.querySelector<HTMLElement>(`.voice[data-voice="${CSS.escape(String(event.voice))}"]`);
-  if (voice) voice.dataset.state = String(event.state);
+  if (event.type === 'preview') {
+    const voice = document.querySelector<HTMLElement>(`.voice[data-voice="${CSS.escape(String(event.voice))}"]`);
+    if (voice) voice.dataset.state = String(event.state);
+    return;
+  }
+  if (event.type === 'locale.changed') {
+    applyLanguage(String(event.ui_language ?? 'auto'));
+    return;
+  }
+  if (event.type === 'asr.progress') {
+    const status = String(event.status ?? '');
+    const modelId = String(event.model ?? '');
+    if (status === 'downloading') {
+      downloadingModel = modelId;
+      const pct = Math.min(100, Math.max(0, Number(event.percent ?? 0)));
+      const file = String(event.file ?? '');
+      asrProgress.hidden = false;
+      asrProgressFill.style.width = `${pct}%`;
+      asrProgressText.textContent = file ? `${t(locale, 'settings.asr.downloading')} ${pct}% (${file})` : `${t(locale, 'settings.asr.downloading')} ${pct}%`;
+      updateAsrControls();
+    } else if (status === 'done') {
+      downloadingModel = null;
+      asrProgressFill.style.width = '100%';
+      asrProgress.hidden = true;
+      say(t(locale, 'settings.asr.downloadDone'), 'ok');
+      void refreshAsrModels();
+    } else if (status === 'cancelled') {
+      downloadingModel = null;
+      asrProgress.hidden = true;
+      say(t(locale, 'settings.asr.downloadCancelled'));
+      void refreshAsrModels();
+    } else if (status === 'error') {
+      downloadingModel = null;
+      asrProgress.hidden = true;
+      say(`${t(locale, 'settings.asr.downloadFailed')}${String(event.error ?? '')}`, 'error');
+      void refreshAsrModels();
+    }
+  }
 });
 
 nav.addEventListener('click', (event) => {
@@ -271,16 +475,22 @@ nav.addEventListener('click', (event) => {
   if (provider) select(provider);
 });
 
+uiLanguage.addEventListener('change', () => applyLanguage(uiLanguage.value));
+speechModel.addEventListener('change', () => updateAsrControls());
+
 document.addEventListener('click', (event) => {
   const action = (event.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
   if (!settings && action !== 'close') return;
   if (action === 'fetch') void fetchModels();
   if (action === 'close') api.ui('settings:close');
+  if (action === 'asr-download') void startAsrDownload();
+  if (action === 'asr-cancel') void cancelAsrDownload();
+  if (action === 'asr-delete') void deleteAsrModel();
   if (action === 'forget') {
     api.command('chat.new');
-    say('Forgotten. The next task starts a new conversation.', 'ok');
+    say(t(locale, 'settings.msg.forgotten'), 'ok');
   }
-  if (action === 'copy') void navigator.clipboard.writeText(selected.sign_in).then(() => say('Copied. Paste it in a terminal.', 'ok'));
+  if (action === 'copy') void navigator.clipboard.writeText(selected.sign_in).then(() => say(t(locale, 'settings.msg.copied'), 'ok'));
 });
 
 speed.addEventListener('input', () => ($('#speed_out').textContent = speedLabel(Number(speed.value))));
@@ -289,4 +499,4 @@ form.addEventListener('submit', (event) => {
   if (settings) void save();
 });
 
-void load().catch((error) => say(`The engine is not answering: ${(error as Error).message}`, 'error'));
+void load().catch((error) => say(`${t(locale, 'settings.msg.engineDown')}${(error as Error).message}`, 'error'));

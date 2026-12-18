@@ -289,10 +289,11 @@ def local_available() -> bool:
 
 
 class LocalWhisper:
-    """Whisper on the CPU. Load it ahead of time; the first load downloads about 140 MB once."""
+    """Whisper on the CPU via faster-whisper. Supports multilingual models and local folders."""
 
-    def __init__(self, model: str = LOCAL_MODEL) -> None:
+    def __init__(self, model: str = LOCAL_MODEL, language: str = "auto") -> None:
         self.name = model
+        self.language = language
         self._model = None
         self._lock = threading.Lock()
 
@@ -302,14 +303,30 @@ class LocalWhisper:
                 from faster_whisper import WhisperModel
 
                 threads = min(8, os.cpu_count() or 4)  # measured: 8 threads 0.80 s, 16 threads 0.78 s
-                self._model = WhisperModel(self.name, device="cpu", compute_type="int8", cpu_threads=threads)
+                local_only = os.path.isdir(self.name)
+                self._model = WhisperModel(
+                    self.name,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=threads,
+                    local_files_only=local_only,
+                )
             return self._model
+
+    def _transcribe_kwargs(self) -> dict:
+        lang = (self.language or "").strip().lower()
+        if not lang or lang == "auto":
+            return {"language": None}
+        if lang.startswith("zh"):
+            return {"language": "zh", "initial_prompt": "以下是普通话的句子。"}
+        return {"language": lang}
 
     def warm(self) -> None:
         """Load and run once, so the first real command is as fast as the rest (1.3 s -> 0.8 s)."""
         import numpy as np
 
-        segments, _ = self.load().transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="en", beam_size=1)
+        kwargs = self._transcribe_kwargs()
+        segments, _ = self.load().transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), beam_size=1, **kwargs)
         list(segments)
 
     def transcribe(self, wav: bytes) -> str:
@@ -319,8 +336,13 @@ class LocalWhisper:
             pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
         if pcm.size < SAMPLE_RATE // 4:  # under a quarter second: nothing said
             return ""
+        kwargs = self._transcribe_kwargs()
         segments, _ = self.load().transcribe(
-            pcm.astype(np.float32) / 32768.0, language="en", beam_size=1,
-            without_timestamps=True, condition_on_previous_text=False, vad_filter=True,
+            pcm.astype(np.float32) / 32768.0,
+            beam_size=1,
+            without_timestamps=True,
+            condition_on_previous_text=False,
+            vad_filter=True,
+            **kwargs,
         )
         return " ".join(s.text.strip() for s in segments).strip()

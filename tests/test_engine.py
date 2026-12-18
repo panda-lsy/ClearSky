@@ -804,7 +804,8 @@ def test_an_unknown_voice_is_refused():
     assert shell.reply_to(2)["ok"] is False
 
 
-def test_speaking_can_be_turned_off_in_settings():
+def test_speaking_can_be_turned_off_in_settings(monkeypatch):
+    monkeypatch.setattr("opensky.engine.pocket_available", lambda: True)
     shell, _ = talking()
     shell.send(type="settings.save", id=1, provider="openai", speak_captions=False)
     assert shell.reply_to(1)["ok"] is True

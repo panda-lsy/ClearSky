@@ -1,359 +1,108 @@
 <p align="center">
-  <img src="docs/assets/clearsky-logo.svg" width="96" height="96" alt="ClearSky logo">
+  <img src="docs/assets/clearsky-logo.png" width="96" height="96" alt="ClearSky Logo" />
 </p>
 
-<h1 align="center">ClearSky</h1>
+<h1 align="center">ClearSky（晴空）</h1>
 
 <p align="center">
-  <b>Tell your computer what to do. Offline-first bilingual voice &amp; desktop agent.</b><br>
-  An open-source fork of <a href="https://github.com/Abhishek764/opensky">OpenSky</a> that sees your screen, hears your voice, clicks, types, and speaks back.<br>
-  Windows · macOS · Linux · any vision model
-</p>
-
-<p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/index.html">Website</a> · <a href="docs/ARCHITECTURE.md">Architecture</a>
+  <strong>开源、离线优先的中文/双语桌面语音 Agent</strong><br/>
+  看懂你的屏幕，听懂你的声音，替你点击、输入、框选标注与语音播报。<br/>
+  基于 <a href="https://github.com/Abhishek764/opensky">OpenSky</a> 深度演进，支持 Windows · macOS · Linux。
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#what-it-can-do">Features</a> ·
-  <a href="#models">Models</a> ·
-  <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <strong>简体中文</strong> · <a href="README.en.md">English</a> · <a href="https://shengxia.me/ClearSky/">项目官网</a> · <a href="docs/ARCHITECTURE.md">架构设计</a>
 </p>
 
 ---
 
-**ClearSky** is a privacy-first, bilingual (Chinese &amp; English) desktop voice agent evolved from [OpenSky](https://github.com/Abhishek764/opensky). Press a shortcut or say **"ClearSky"** / **"晴空"**, and it looks at your screen, acts across any app, and speaks back — with **local offline ASR (SenseVoice / Paraformer / Whisper / Parakeet)**, **6 downloadable offline CPU TTS packs**, **custom wake names**, **48-dim local NumPy voiceprint verification**, **zero silent background model downloads**, and **dark mode**.
+## 核心特性
 
-> ClearSky is an independent community project. It is not affiliated with,
-> endorsed by, or connected to OpenAI.
+- **真正可控的离线语音识别（ASR）**：内置 SenseVoice Small (INT8)、Paraformer、Whisper、Parakeet 与自定义本地目录/云端 API，支持 ModelScope（国内推荐）/ HF-Mirror / HuggingFace 三源断点续传。默认**绝不**静默后台下载模型，完全由你在设置页掌控。
+- **多引擎离线语音合成（TTS）**：支持 6 款可下载离线 CPU 模型（MeloTTS 中英双语、Huayan 中文女声、Matcha Icefall 中文、Lessac/Amy/Ryan 英语，复用 `sherpa-onnx` 零额外重依赖），同时兼容 Windows 系统语音、Pocket TTS 与可选 Edge 神经语音（需显式隐私授权）。
+- **自定义唤醒称呼 + 本地声纹核验**：默认支持 `晴空` / `ClearSky` / `Sky` / `小天` 唤醒，可自由添加最多 10 个自定义称呼；内置纯 NumPy 48 维离线声纹识别（仅将精简向量保存在 `~/.opensky/voiceprint.json`，不存原始录音、不上传云端），有效防止他人或环境声误唤醒。
+- **现代桌面体验与夜间模式**：重构四分区可折叠设置页（通用 / ASR / TTS / LLM 分组），支持浅色 / 夜间 / 跟随系统三种主题、骨架屏秒开加载、系统托盘常驻与全局快捷键呼出。
+- **透明安全机制**：高风险操作（发送、删除、付款、关闭应用、高危命令）自动弹窗或语音二次确认；鼠标甩向屏幕任意角落立即急停；移动鼠标或敲击键盘自动暂停让权。
 
-## What it can do
+## 快速开始
 
-| | |
-| --- | --- |
-| **Act in any app** | Clicks, double-clicks, drags, scrolls, types and presses shortcuts in whatever is on screen. |
-| **Just talk** | Always listening: say what you want and it acts when you pause. Prefer typing? `opensky run "..."` in a terminal. |
-| **Knows the controls** | On Windows it reads the buttons, fields, links, tabs and menu items of the app in front through UI Automation and sends the model a numbered list with each screenshot. The model presses a control by its number instead of guessing pixels: 9 ms a press against 365 ms for a mouse click (measured), and no near misses. Password fields are never read, and only the app in front is. |
-| **Show, don't just tell** | Ask "where's the mute button?" and it points at it. It can circle, box, arrow and label things on a transparent overlay, and show short on-screen captions. |
-| **Knows your context** | Picks up the active window and any text you had selected when you summoned it. |
-| **You stay in charge** | Press `Esc` twice, hit **Stop**, or press the shortcut again to stop. Use your mouse or keyboard and it pauses, then carries on once you stop. Talk while it works to change what it does. |
-| **Reviews risky steps** | Sending, posting, paying, deleting and similar actions wait for your **Allow**, with a pointer on the spot a click would land while you decide. Pressing a control named Send, Delete, Pay, Submit and the like always asks, even when the model did not flag it. |
-| **Fast loop** | Chains several actions per turn and gets a fresh screenshot automatically after each batch, so it never wastes a round trip asking to look. With an API key the reply streams in and each action runs as soon as the model has written it, while it writes the next. Screenshots go as JPEG: ready in 70 ms and about 140 KB on a 1080p screen, against 210 ms and 450 KB as PNG (measured). After acting it looks once the screen stops changing, so a menu or a new page is shown finished, not half drawn, and a launched app is seen as soon as its window settles: 0.66 s after the launch instead of a fixed 1.46 s (measured, Notepad). |
-| **Private by default** | Screenshots go only to the model provider you configure, or nowhere at all with a local model. Screenshots and sound are never stored, and the log (`~/.opensky/logs`) leaves out what you say; set `OPENSKY_LOG_WORDS=1` to include it while debugging. |
-
-Full comparison with Skydive: [docs/SKYDIVE.md](docs/SKYDIVE.md).
-
-## Download
-
-**Windows:** grab `OpenSkySetup.exe` from the
-[latest release](https://github.com/Abhishek764/opensky/releases/latest) and run
-it. OpenSky installs for your user (no admin prompt), starts listening, and
-starts with Windows from then on (switch that off in the tray menu). Pick a
-model in Settings the first time. A portable zip is there too. macOS users can
-build the desktop app from source. On Linux, use `opensky run`.
-
-The installer is not code-signed yet, so Windows SmartScreen may say "Windows
-protected your PC" the first time: choose **More info**, then **Run anyway**.
-Microsoft Defender finds no threats in it. Each release carries `SHA256SUMS.txt`
-with the SHA-256 of every file, so you can check your download.
-
-To build the installer yourself:
+### 1. 安装后端（建议使用独立虚拟环境）
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_engine.ps1   # the Python engine, as plain files
-cd desktop; npm run make                                              # out\make\squirrel.windows\x64\OpenSkySetup.exe
-```
-
-## Quick start (from source)
-
-You need Python 3.10 or newer.
-
-```bash
-git clone https://github.com/Abhishek764/opensky.git
-cd opensky
 python -m venv .venv
-# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
-pip install -e ".[voice]"
-
-# pick a provider and set its key
-opensky init --provider openai
-export OPENAI_API_KEY=sk-...          # Windows PowerShell: $env:OPENAI_API_KEY="sk-..."
-
-opensky doctor --ping                  # checks screen capture, input, key, model
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev,voice]"
 ```
 
-Then start the desktop app on Windows or macOS with Node 22:
+> 可选扩展：`pip install -e ".[speak]"` 启用 Pocket TTS；Windows 下无需额外安装即可使用系统语音与离线 `sherpa-onnx` TTS 模型。
 
-```bash
+### 2. 启动桌面客户端
+
+```powershell
 cd desktop
 npm install
 npm start
 ```
 
-It uses the `.venv` above; set `OPENSKY_PYTHON` to use a different Python.
-OpenSky's windows are hidden from screenshots; set `OPENSKY_SHOW_IN_CAPTURE=1`
-when you want to capture them. On Linux, use `opensky run` in a terminal.
+### 3. 命令行直接体验
 
-To build a macOS app you can open from Finder, install the engine in
-`~/.local/bin` from the repository root and then package the shell:
-
-```bash
-uv tool install --with 'opensky[voice] @ .' .
-cd desktop
-npm ci
-npm run package
+```powershell
+opensky run "帮我打开浏览器并搜索今日天气"
 ```
 
-Open `OpenSky.app` under `desktop/out`. In **System Settings → Privacy &
-Security**, allow microphone access for spoken commands, screen recording so
-OpenSky can see the screen, and accessibility access so it can click and type.
+## 常用配置项
 
-Try:
+配置文件位于 `~/.opensky/config.json`（可通过 `OPENSKY_HOME` 环境变量重定向），API 密钥安全存储在系统凭据管理器（Keyring）中：
 
-- *"Open the Wi-Fi settings."*
-- *"Point to where I change the font size."*
-- *"Reply to this email saying I'll be there at 3."* (it will ask before sending)
-- *"Summarise what I selected and paste it into a new note."*
-
-Prefer the terminal? `opensky run "open example.com and scroll to the bottom"`.
-
-### The desktop app
-
-`desktop/` is the Electron shell (bar, overlay, settings, tray)
-that drives the Python agent through `opensky engine`, a JSON-lines process on
-stdin and stdout.
-
-The desktop app is driven by voice alone, and it is always listening: there is
-nothing to type. Say what you want ("open my downloads") and OpenSky acts on it
-as soon as you pause. While it
-works, anything you say changes the task under way, so it can start on the
-first step while you are still explaining the rest. When it asks before a risky
-step, say "yes" or "no" ("no, send it to Alex" works too). The mic button turns
-the microphone off and on. In a room where other people talk, turn on *Only
-start a task when I say "Sky" first* in Settings, and OpenSky then ignores
-sentences that don't start with "Sky" ("Sky, open my downloads"). A small dot at the top middle of the screen is always there: blue while
-OpenSky listens (it swells as you speak), amber while it works, grey when the
-microphone is off. Click it to open the bar, or press **Ctrl+Alt+Space** to
-have it take your next sentence. OpenSky keeps running in the tray until you say "Quit OpenSky" (or
-"Sky, quit") or choose **Quit OpenSky** in the tray menu. If the microphone
-is unplugged, the PC sleeps, or no microphone is free at start-up, OpenSky keeps
-trying and starts listening again by itself; it stays off only when you mute it. If the bar or the pointer overlay crashes, or is closed with Alt+F4, it
-comes straight back. An installed OpenSky starts with Windows; switch that off
-with **Start with Windows** in the tray menu.
-
-Everyday commands skip the model and happen at once: "make it bigger", "zoom
-out", "scroll down", "go back", "new tab", "close the tab", "copy", "paste",
-"undo", "save", "press enter", "volume up", "show the desktop", "minimize",
-"find", "search this page", "print" (opens the print dialog), "full screen",
-"address bar", "bold", "italic", "underline", and "write ..." or "type ..." to
-type words where the cursor is ("write who are you"). Within 15 seconds of a scroll, zoom, volume or
-tab command, "again", "more" or "keep going" repeats it and "a little more"
-scrolls half as far. On Windows, a request that names one control on screen, such as
-"click Save", "open the File menu" or "go to the Inbox tab", presses that
-control directly: 80 to 150 ms from the request to the press (measured on
-Notepad). If no control or more than one has that name, or the name says it
-sends, pays or deletes, the model handles it. "Open Chrome" and other apps work the same way. Anything else goes to
-the model, which takes about 4 to 5 seconds a step on the ChatGPT plan. When
-the model knows its actions finish the job (a shortcut, an app, some typing) it
-says so in the same reply, and OpenSky stops there instead of spending another
-step to look at the result; a failed action is still checked; that is
-the service's own response time (measured: the same with a smaller screenshot
-or with GPT-5.6 Luna). Speech is turned into text on your PC with NVIDIA's
-Parakeet TDT 0.6B v3, no key needed: about 0.1 s for a short command against
-0.55 s for Whisper `base.en` (median of 8 clips, measured on a laptop CPU).
-Transcribing starts as soon as you pause, so the
-text is ready within about 0.1 s of the end of your sentence (measured on five
-spoken commands; 0.55 s without the early start). If you carry on talking, the
-early text is dropped and the whole sentence is transcribed again.
-"Open Chrome," "Open Safari," and similar commands skip the model when OpenSky
-finds the named app in the Windows Start menu or registry, or in a standard
-macOS Applications folder. How soon the app appears depends on its startup time.
-
-### Platform notes
-
-- **macOS:** allow your terminal (or Python) under *System Settings → Privacy & Security* for **Screen Recording** and **Accessibility**, then restart it.
-- **Linux:** an X11 session works out of the box. On Wayland, screen capture and input injection depend on your compositor; run an X11 session or XWayland apps.
-- **Windows:** OpenSky's own windows are hidden from its screenshots automatically, so the model never sees them.
-
-## Models
-
-OpenSky talks to every provider through the OpenAI-compatible Chat Completions
-API, so any model with **vision and tool calling** works.
-
-| Provider | `opensky init --provider` | Key variable | Notes |
-| --- | --- | --- | --- |
-| OpenAI | `openai` | `OPENAI_API_KEY` | default model `gpt-4.1` |
-| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | default `claude-sonnet-5-5` |
-| Google Gemini | `gemini` | `GEMINI_API_KEY` | default `gemini-2.5-flash` |
-| xAI Grok | `xai` | `XAI_API_KEY` | default `grok-4` |
-| Groq | `groq` | `GROQ_API_KEY` | fast Llama 4 vision models |
-| Mistral | `mistral` | `MISTRAL_API_KEY` | default `mistral-medium-latest` |
-| Together AI | `together` | `TOGETHER_API_KEY` | open-weight vision models |
-| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | hundreds of models behind one key |
-| Fireworks AI | `fireworks` | `FIREWORKS_API_KEY` | default Llama 4 Maverick |
-| DeepInfra | `deepinfra` | `DEEPINFRA_API_KEY` | default Llama 4 Maverick |
-| GitHub Models | `github` | `GITHUB_TOKEN` | default `openai/gpt-4.1` |
-| Ollama | `ollama` | none | local; default `qwen3-vl:8b-instruct`. Pick one that lists both *vision* and *tools* |
-| LM Studio | `lmstudio` | none | local |
-
-In the app, open **Settings** (the ⚙ button or the tray icon), pick a
-provider, paste your key and press **Fetch models** to choose from the models
-your key can use. Keys are stored in your OS keychain.
-
-### Use a plan you already have, no API key
-
-OpenSky can also think through a vendor's own command-line tool, signed in
-with your account, so there is no API key to fund:
-
-| Plan | `opensky init --provider` | Install and sign in once | Notes |
-| --- | --- | --- | --- |
-| ChatGPT (Plus, Pro, Business) | `chatgpt` | `npm i -g @openai/codex`, then `codex login` | tested; the first step about 10 s, then 2 to 6 s |
-| OpenCode | `opencode` | `npm i -g opencode-ai`, then `opencode auth login` | uses the models you set up in OpenCode; pick one with `--model` |
-| Google account | `gemini-cli` | `npm i -g @google/gemini-cli`, then run `gemini` once | Gemini CLI's free tier |
-
-OpenSky keeps one `codex app-server` running for the ChatGPT plan, so each step
-is a turn on a conversation Codex already holds and only the newest screenshot
-and results are sent. Measured on one task: 11 s a step with a fresh `codex exec`
-each time, 2 to 6 s a step on the warm server after a first step of about 10 s.
-The server starts without your Codex MCP servers, plugins and skill list, which
-halves the prompt Codex sends at the start of each conversation (9,800 tokens
-against 18,800). Each action runs as soon as the model has written it, about
-0.6 s before the reply ends.
-OpenCode and the Gemini CLI still start once per step, so they take longer. For
-the fastest steps use an API key with a fast vision model (Gemini Flash, Groq).
-
-Claude Pro and Max can't be used this way: Anthropic doesn't allow other apps
-to sign in with a claude.ai account. Use an Anthropic API key, or Claude
-models through OpenRouter. To try OpenSky for free, use a Google AI Studio
-key (Gemini has a free tier), a local model through Ollama, or the Gemini CLI.
-
-Any other OpenAI-compatible server works as a custom provider: give it a name,
-an endpoint and a model:
-
-```
-opensky init --provider acme --base-url https://api.acme.example/v1 --model acme-v1
-export OPENSKY_API_KEY=...
-```
-
-`OPENSKY_API_KEY`, `OPENSKY_PROVIDER`, `OPENSKY_MODEL` and `OPENSKY_BASE_URL`
-override the config file. A custom provider can also keep its key in your OS
-credential store (enter it in Settings and save). The Settings screen's
-**Fetch models** works for custom providers too, using the endpoint you configured.
-
-To hear the on-screen captions as well as read them, add the `speak` extra:
-`pip install -e ".[voice,speak]"`. A natural English voice
-([Pocket TTS](https://github.com/kyutai-labs/pocket-tts)) runs on your PC's CPU. The
-extra brings PyTorch, close to 1 GB, and the voice is a 220 MB download on first use.
-OpenSky doesn't listen while it talks, so it never acts on its own voice; press the
-shortcut to cut it off.
-
-Voice runs on your PC when the `voice` extra is installed. The first start
-fetches the Parakeet model once in the background (about 670 MB, from one
-pinned revision, each file checked against its SHA-256) and uses Whisper
-`base.en` until it is ready. Set `speech_model` to `"whisper"` to keep Whisper.
-Without it, voice uses a speech-to-text endpoint (`/audio/transcriptions`).
-OpenAI and Groq both offer one; set `stt_base_url`, `stt_api_key` and `stt_model` to use a
-different provider from the main model.
-
-## Configuration
-
-`opensky init` writes `~/.opensky/config.json` (set `OPENSKY_HOME` to move it).
-API keys are never written to this file; keep them in environment variables.
-
-| Key | Default | What it does |
+| 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `hotkey` | `<ctrl>+<alt>+<space>` | Summon / stop shortcut ([pynput format](https://pynput.readthedocs.io/en/latest/keyboard.html#global-hotkeys)) |
-| `mouse_speed` | `0.15` | Seconds per cursor move. `0` is instant; raise it to follow along. |
-| `confirm_all_actions` | `false` | Review every action, not only sensitive ones. |
-| `mouse_interrupt` | `true` | Pause while you use the mouse or keyboard, then carry on. |
-| `grab_selection` | `true` | Read your selected text when summoned. |
-| `wake_word` | `false` | Desktop app: with no task running, act only on sentences that start with "Sky". |
-| `instructions` | `""` | Your own rules for every task, such as "answer in Hindi". |
-| `speak_captions` | `true` | Say the captions at the bottom of the screen out loud, when the `speak` extra is installed. |
-| `speaker_voice` | `alba` | The voice that speaks. Settings lists 19; click one to hear it. |
-| `max_steps` | `30` | Model turns per task. |
-| `screenshot_max_width` | `1280` | Screenshots are scaled to this width. |
-| `grid` | `true` | Draw a faint coordinate grid on screenshots; improves click accuracy. Off with relative coordinates. |
-| `coordinates` | `auto` | How the model gives positions: `pixels`, or `relative` (0 to 1000 across the screenshot, as Qwen3-VL does). `auto` goes by the model's name. |
-| `keep_screenshots` | `2` | How many recent screenshots stay in the conversation. |
-| `settle_seconds` | `1.5` | Most time to wait for the screen to stop changing after an action. |
-| `speech_model` | `"parakeet"` | Speech to text on your PC: `"parakeet"`, or `"whisper"` for Whisper `base.en`. |
+| `ui_language` | `"auto"` | 界面语言：`auto` / `zh-CN` / `en-US` |
+| `ui_theme` | `"auto"` | 主题模式：`auto` / `light` / `dark` |
+| `speech_model` | `"sensevoice-small-int8"` | 本地/云端语音识别模型 |
+| `asr_source` | `"modelscope"` | 模型下载源：`modelscope` / `hf_mirror` / `huggingface` |
+| `auto_download_asr` | `false` | 启动时是否自动下载缺失的语音模型 |
+| `wake_word` | `false` | 开启后仅在说出唤醒称呼时触发任务 |
+| `wake_names` | `""` | 自定义唤醒称呼（逗号分隔，除默认“晴空 / ClearSky / Sky / 小天”外生效） |
+| `voiceprint_enabled` | `false` | 开启本地声纹核验，仅响应你的声音 |
+| `voiceprint_threshold` | `0.72` | 声纹匹配严格度（`0.40` ~ `0.90`） |
+| `hotkey` | `<ctrl>+<alt>+<space>` | 呼出 / 停止全局快捷键 |
+| `confirm_all_actions` | `false` | 开启后每次点击和输入前都先征求确认 |
 
-## How it works
+## 故障排查与日志
 
-```
- voice ──▶ engine ──────▶ Agent loop ────────────▶ model (any provider)
-              ▲              │   ▲                        │
-              │              │   └─ screenshot after ◀────┘ tool calls
-     Stop / Esc Esc /        ▼        every batch
-     mouse moved        ToolBox ─▶ Executor (mouse, keyboard, apps)
-                           └────▶ Overlay  (pointer, shapes, captions)
-```
+ClearSky 会将滚动日志写入 `~/.opensky/logs/opensky.log`（受 `OPENSKY_HOME` 控制）。Agent 每轮决策都会记录一行耗时拆分，方便判断慢在模型、操作还是等待画面稳定：
 
-The bar, overlay and settings are Electron windows; the agent, voice, screen
-capture, input and hotkey run in Python behind `opensky engine`.
-
-The full design, including the threading model, coordinate mapping and the
-safety layer, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Safety
-
-OpenSky controls your real mouse and keyboard. Read this before you use it.
-
-- It asks before actions it, or its rules, consider sensitive: sending, posting,
-  buying, deleting, closing apps, running installers, destructive shell text.
-  Set `confirm_all_actions` to review everything.
-- Slam the mouse into any screen corner to trigger an emergency stop.
-- Text on screen is treated as data. The model is told to ignore instructions
-  that appear on web pages or documents, but no prompt-injection defence is
-  perfect: keep an eye on it on untrusted sites.
-- It only opens `http`, `https` and `mailto` links, never other URL schemes.
-
-Report security problems privately: see [SECURITY.md](SECURITY.md).
-
-## Troubleshooting
-
-OpenSky writes a rotating log to `~/.opensky/logs/opensky.log` (set `OPENSKY_HOME` to move it). The agent logs one line per model step showing where the step's time went, so you can tell whether a task is slow because of the model, the actions, or the screen settling:
-
-```
+```text
 step 1: model 4.80 s, actions 0.30 s, settle 0.35 s, screenshot 0.09 s
 ```
 
-Set `OPENSKY_LOG_WORDS=1` to also log what was said (transcripts and answers) while debugging.
+调试时可设置环境变量 `OPENSKY_LOG_WORDS=1` 以同时记录语音转写与回答文本。
 
-## Roadmap
+## 测试与开发
 
-- [ ] Streaming voice: start acting while you are still talking
-- [ ] Continuous screen watching between actions
-- [ ] Accessibility-tree grounding (UI Automation / AX / AT-SPI) next to pixels
-- [ ] Multi-monitor support
-- [ ] Signed installers for all three platforms
-- [ ] Local speech-to-text
+```powershell
+# 运行 Python 单元测试（推荐使用项目 .venv）
+.\.venv\Scripts\python.exe -m pytest -q
 
-Want one of these? Pick it up: see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Contributing
-
-Bug reports, ideas and pull requests are all welcome, and good first issues
-are labelled. Start with [CONTRIBUTING.md](CONTRIBUTING.md); please follow the
-[Code of Conduct](CODE_OF_CONDUCT.md).
-
-```bash
-pip install -e ".[dev,voice]"
-pytest
+# 前端类型检查与代码规范检查
+cd desktop
+npm run typecheck
+npm run lint
 ```
 
-## Built on
+## 安全说明
 
-[Electron](https://www.electronjs.org/) ·
-[pyautogui](https://github.com/asweigart/pyautogui) ·
-[mss](https://github.com/BoboTiG/python-mss) ·
-[pynput](https://github.com/moses-palmer/pynput) ·
-[keyring](https://github.com/jaraco/keyring)
+ClearSky 会真实操控你的鼠标和键盘，请务必了解：
 
-## License
+- 对发送、发布、购买、删除、关闭应用、运行安装程序及高危命令默认会征求确认；也可在设置中开启「每次操作前均确认」。
+- 将鼠标快速移至屏幕任意四角可立即触发紧急停止。
+- 屏幕上的网页/文档文本均视为数据，但仍建议在不可信网站保持留意。
+- 仅允许打开 `http`、`https` 和 `mailto` 链接。
 
-[MIT](LICENSE)
+安全漏洞请参见 [SECURITY.md](SECURITY.md) 私下报告。
+
+## 致谢与开源协议
+
+ClearSky 基于 [Abhishek764/opensky](https://github.com/Abhishek764/opensky) 构建，底层依托 [Electron](https://www.electronjs.org/)、[pyautogui](https://github.com/asweigart/pyautogui)、[mss](https://github.com/BoboTiG/python-mss)、[pynput](https://github.com/moses-palmer/pynput) 与 [keyring](https://github.com/jaraco/keyring)。
+
+以 [MIT](LICENSE) 协议开源。

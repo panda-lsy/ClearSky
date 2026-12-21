@@ -7,7 +7,7 @@ const api: OpenSkyApi = {
   command: (type, payload = {}) =>
     ipcRenderer.send(CHANNELS.command, type, payload),
   layout: (mode, height) => ipcRenderer.send(CHANNELS.layout, mode, height),
-  ui: (action) => ipcRenderer.send(CHANNELS.ui, action),
+  ui: (action, payload) => ipcRenderer.send(CHANNELS.ui, action, payload),
   onEvent: (callback) => {
     const listener = (_: IpcRendererEvent, event: EngineEvent) =>
       callback(event);

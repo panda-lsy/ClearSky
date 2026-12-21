@@ -455,11 +455,10 @@
           </details>
         </div>
 
-        <div class="general-detail" hidden>
-          <h2 class="detail__title" data-i18n="settings.nav.general">
-            General
+        <div class="appearance-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.appearance">
+            Appearance
           </h2>
-
           <details class="card-section" open>
             <summary
               class="card-section__summary"
@@ -502,8 +501,196 @@
                   </select>
                 </label>
               </div>
+              <label class="field">
+                <span class="field__label"
+                  ><span data-i18n="settings.opacity"
+                    >Floating bar opacity</span
+                  >
+                  <output id="opacity_out">100%</output>
+                </span>
+                <input
+                  id="ui_opacity"
+                  type="range"
+                  min="0.4"
+                  max="1"
+                  step="0.05"
+                  value="1"
+                />
+                <span class="field__help" data-i18n="settings.opacity.help"
+                  >Adjust the transparency of the floating bar and status dot
+                  (40%–100%).</span
+                >
+              </label>
             </div>
           </details>
+        </div>
+
+        <div class="permissions-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.permissions">
+            Permissions
+          </h2>
+          <div class="card-panel">
+            <label class="field">
+              <span class="field__label" data-i18n="settings.permissions.mode"
+                >Default permission mode</span
+              >
+              <select id="permission_mode" class="select">
+                <option
+                  value="approve"
+                  data-i18n="settings.permissions.mode.approve"
+                >
+                  Ask before every action
+                </option>
+                <option value="auto" data-i18n="settings.permissions.mode.auto">
+                  Auto review (recommended)
+                </option>
+                <option value="full" data-i18n="settings.permissions.mode.full">
+                  Full access (still checks risky words)
+                </option>
+                <option
+                  value="unrestricted"
+                  data-i18n="settings.permissions.mode.unrestricted"
+                >
+                  Unrestricted (ignores risky words)
+                </option>
+              </select>
+              <span
+                class="field__help"
+                data-i18n="settings.permissions.mode.help"
+                >You can also switch the active session permission mode directly
+                from the floating bar.</span
+              >
+            </label>
+            <div class="field">
+              <div class="risky-header">
+                <span
+                  class="field__label"
+                  data-i18n="settings.permissions.riskyWords"
+                  >Risky words</span
+                >
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  data-action="risky-add"
+                  data-i18n="settings.permissions.addWord"
+                >
+                  + Add risky word
+                </button>
+              </div>
+              <div id="risky_words_list" class="risky-list"></div>
+              <span
+                class="field__help"
+                data-i18n="settings.permissions.riskyWords.help"
+                >Built-in risky words are locked by default—click the lock icon
+                to unlock and edit/remove them. You can also add your own rows
+                (ignored in Unrestricted mode).</span
+              >
+            </div>
+          </div>
+        </div>
+
+        <div class="memory-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.memory">Memory</h2>
+          <div class="card-panel">
+            <label class="check">
+              <input id="memory_enabled" type="checkbox" checked />
+              <span data-i18n="settings.memory.enabled"
+                >Automatically remember preferences and key facts</span
+              >
+            </label>
+            <p class="field__help" data-i18n="settings.memory.help">
+              When enabled, ClearSky saves enduring preferences and facts
+              locally and applies them in future chats. Click any item to
+              inspect details.
+            </p>
+            <div class="mem-toolbar">
+              <span class="field__label" id="memory_count"></span>
+              <button
+                type="button"
+                class="btn btn--small btn--danger"
+                id="memory_clear_all"
+                data-action="memory-clear"
+                data-i18n="settings.memory.clearAll"
+              >
+                Clear all
+              </button>
+            </div>
+            <div id="memory_list" class="entity-list"></div>
+          </div>
+        </div>
+
+        <div class="skills-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.skills">Skills</h2>
+          <p class="detail__lead" data-i18n="settings.skills.lead">
+            Import local SKILL.md workflows or copy a prompt so another AI agent
+            can install skills directly into ClearSky.
+          </p>
+          <div class="card-panel">
+            <div class="skills-top-row">
+              <code id="skills_dir_code" class="skills-dir"></code>
+              <button
+                type="button"
+                class="btn btn--small"
+                data-action="skills-refresh"
+                data-i18n="settings.skills.refresh"
+              >
+                Hot-refresh skills
+              </button>
+              <button
+                type="button"
+                class="btn btn--small"
+                data-action="skills-copy-prompt"
+                data-i18n="settings.skills.copyPrompt"
+              >
+                Copy import prompt for other agents
+              </button>
+            </div>
+            <p id="skills_status" class="field__help" aria-live="polite"></p>
+            <label class="field">
+              <span class="field__label" data-i18n="settings.skills.pathLabel"
+                >Import from local folder or SKILL.md path</span
+              >
+              <input
+                id="skill_import_path"
+                type="text"
+                spellcheck="false"
+                data-i18n-placeholder="settings.skills.pathPlaceholder"
+                placeholder="e.g. C:\path\to\my-skill or SKILL.md"
+              />
+            </label>
+            <label class="field">
+              <span
+                class="field__label"
+                data-i18n="settings.skills.contentLabel"
+                >Or paste SKILL.md markdown directly</span
+              >
+              <textarea
+                id="skill_import_content"
+                rows="5"
+                spellcheck="false"
+                data-i18n-placeholder="settings.skills.contentPlaceholder"
+              ></textarea>
+            </label>
+            <div class="asr-actions">
+              <button
+                type="button"
+                class="btn btn--small btn--primary"
+                data-action="skill-import"
+                data-i18n="settings.skills.import"
+              >
+                Import skill
+              </button>
+            </div>
+          </div>
+          <div class="card-panel">
+            <div id="skills_list" class="entity-list"></div>
+          </div>
+        </div>
+
+        <div class="general-detail" hidden>
+          <h2 class="detail__title" data-i18n="settings.nav.general">
+            General
+          </h2>
 
           <details class="card-section" open>
             <summary
@@ -527,12 +714,6 @@
                 />
               </label>
               <label class="check"
-                ><input id="confirm_all_actions" type="checkbox" />
-                <span data-i18n="settings.confirmAll"
-                  >Ask before every click and keystroke</span
-                ></label
-              >
-              <label class="check"
                 ><input id="grab_selection" type="checkbox" />
                 <span data-i18n="settings.grabSelection"
                   >Send selected text along with the task</span
@@ -542,6 +723,72 @@
                 ><input id="wake_word" type="checkbox" />
                 <span data-i18n="settings.wakeWord"
                   >Only start a task when I say the wake name first</span
+                ></label
+              >
+              <label class="check"
+                ><input id="persistent_mode" type="checkbox" />
+                <span data-i18n="settings.persistentMode"
+                  >Persistent mode (ongoing tasks auto-continue after reporting
+                  progress)</span
+                ></label
+              >
+              <div class="field-row">
+                <label class="field">
+                  <span
+                    class="field__label"
+                    data-i18n="settings.persistentInterval"
+                    >Persistent check interval (seconds)</span
+                  >
+                  <input
+                    id="persistent_interval"
+                    type="number"
+                    min="0.5"
+                    max="60"
+                    step="0.5"
+                  />
+                </label>
+                <label class="field">
+                  <span
+                    class="field__label"
+                    data-i18n="settings.persistentMaxRounds"
+                    >Persistent max rounds (safety cap)</span
+                  >
+                  <input
+                    id="persistent_max_rounds"
+                    type="number"
+                    min="1"
+                    max="200"
+                    step="1"
+                  />
+                </label>
+              </div>
+              <label class="check"
+                ><input id="intent_filter" type="checkbox" />
+                <span data-i18n="settings.intentFilter"
+                  >Experimental: Distinguish commands to ClearSky from side-chat
+                  with others</span
+                ></label
+              >
+              <label class="field">
+                <span
+                  class="field__label"
+                  data-i18n="settings.intentFilterModel"
+                  >Optional fast model for intent filter (leave blank to reuse
+                  main model)</span
+                >
+                <input
+                  id="intent_filter_model"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-i18n-placeholder="settings.intentFilterModel.placeholder"
+                />
+              </label>
+              <label class="check"
+                ><input id="ghost_pill" type="checkbox" />
+                <span data-i18n="settings.ghostPill"
+                  >Ghost pill mode (working floating bar is translucent and
+                  click-through)</span
                 ></label
               >
               <label class="field">
@@ -558,6 +805,22 @@
                 <span class="field__help" data-i18n="settings.wakeNames.help"
                   >Call ClearSky by any of these names in addition to “ClearSky”
                   / “Sky” / “晴空” / “小天”.</span
+                >
+              </label>
+              <label class="field">
+                <span class="field__label" data-i18n="settings.userTitle"
+                  >How ClearSky addresses you</span
+                >
+                <input
+                  id="user_title"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-i18n-placeholder="settings.userTitle.placeholder"
+                />
+                <span class="field__help" data-i18n="settings.userTitle.help"
+                  >Optional title or nickname ClearSky uses when speaking or
+                  replying to you (e.g. Sir, Boss, Alex).</span
                 >
               </label>
               <label class="field">
@@ -579,6 +842,49 @@
             </div>
           </details>
 
+          <details class="card-section" open>
+            <summary
+              class="card-section__summary"
+              data-i18n="settings.section.dnd"
+            >
+              Do Not Disturb
+            </summary>
+            <div class="card-section__body">
+              <label class="check"
+                ><input id="dnd_enabled" type="checkbox" />
+                <span data-i18n="settings.dnd.enabled"
+                  >Enable quiet hours (no proactive interruptions)</span
+                ></label
+              >
+              <div class="asr-grid">
+                <label class="field">
+                  <span class="field__label" data-i18n="settings.dnd.start"
+                    >Start time</span
+                  >
+                  <input id="dnd_start" type="time" value="22:00" />
+                </label>
+                <label class="field">
+                  <span class="field__label" data-i18n="settings.dnd.end"
+                    >End time</span
+                  >
+                  <input id="dnd_end" type="time" value="08:00" />
+                </label>
+              </div>
+              <label class="check"
+                ><input id="dnd_fullscreen" type="checkbox" />
+                <span data-i18n="settings.dnd.fullscreen"
+                  >Pause proactive interruptions when another app is
+                  fullscreen</span
+                ></label
+              >
+              <span class="field__help" data-i18n="settings.dnd.help"
+                >Suppresses passive voice wake and spoken notifications during
+                quiet hours or fullscreen apps. Manual hotkey/click summons
+                always work.</span
+              >
+            </div>
+          </details>
+
           <details class="card-section">
             <summary
               class="card-section__summary"
@@ -590,8 +896,43 @@
               <label class="field">
                 <span
                   class="field__label"
+                  data-i18n="settings.systemPromptLabel"
+                  >System prompt (leave blank to use default)</span
+                >
+                <textarea
+                  id="system_prompt"
+                  rows="7"
+                  maxlength="12000"
+                  spellcheck="false"
+                ></textarea>
+                <span class="field__help" data-i18n="settings.systemPromptHelp"
+                  >Supports {assistant_name} placeholder; screen coordinate
+                  rules are added automatically.</span
+                >
+              </label>
+              <div class="memory">
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  data-action="system-prompt-load"
+                  data-i18n="settings.systemPromptLoadDefault"
+                >
+                  Load default
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--small"
+                  data-action="system-prompt-reset"
+                  data-i18n="settings.systemPromptReset"
+                >
+                  Reset to default
+                </button>
+              </div>
+              <label class="field">
+                <span
+                  class="field__label"
                   data-i18n="settings.instructionsLabel"
-                  >Rules ClearSky follows on every task</span
+                  >Additional rules on every task</span
                 >
                 <textarea
                   id="instructions"

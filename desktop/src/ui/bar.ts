@@ -1,8 +1,20 @@
 import './fonts';
 import './bar.css';
 import logo from '../../assets/tray.png';
-import { applyI18n, resolveLocale, t, type Locale } from '../shared/i18n';
-import type { BarMode, EngineEvent } from '../shared/ipc';
+import {
+  applyI18n,
+  resolveLocale,
+  t,
+  type Locale,
+  type MessageKey,
+} from '../shared/i18n';
+import {
+  PERMISSION_MODES,
+  type BarMode,
+  type EngineEvent,
+  type PermissionMode,
+} from '../shared/ipc';
+import { renderMarkdown } from '../shared/markdown';
 import { applyTheme } from '../shared/theme';
 
 // OpenSky is driven by voice: the microphone is always on, and the bar shows what it heard,
@@ -22,18 +34,69 @@ const confirmBox = $('.confirm');
 const confirmText = $('.confirm__text');
 const answer = $('.answer');
 const answerText = $('.answer__text');
+const pillOrb = $('.pill__orb');
 const pillStatus = $('.pill__status');
-const stopBtn = $<HTMLButtonElement>('[data-action="stop"]');
+const pauseBtn = $<HTMLButtonElement>('[data-action="pause"]');
+const resumeBtn = $<HTMLButtonElement>('[data-action="resume"]');
+const endBtn = $<HTMLButtonElement>('[data-action="force-stop"]');
+const permBtns = [
+  ...document.querySelectorAll<HTMLButtonElement>(
+    '[data-action="permission-menu"]',
+  ),
+];
+const permMenus = [
+  ...document.querySelectorAll<HTMLElement>('[data-perm-menu]'),
+];
+const persistentBtns = [
+  ...document.querySelectorAll<HTMLButtonElement>(
+    '[data-action="persistent-toggle"]',
+  ),
+];
 $<HTMLImageElement>('.ask__logo').src = logo;
 
 const cancelVoice = $<HTMLButtonElement>('[data-action="voice-cancel"]');
 const mics = [...document.querySelectorAll<HTMLButtonElement>('.mic')]; // the bar's and the pill's
 
+const PERM_KEY: Record<PermissionMode, MessageKey> = {
+  approve: 'bar.perm.approve',
+  auto: 'bar.perm.auto',
+  full: 'bar.perm.full',
+  unrestricted: 'bar.perm.unrestricted',
+};
+
+function shieldSvg(modeName: PermissionMode, size = 18): string {
+  const outer =
+    '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 3 5 6v5.5c0 4.4 3 8.1 7 9.5 4-1.4 7-5.1 7-9.5V6l-7-3Z"/>';
+  if (modeName === 'approve') {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${outer}<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m9.2 12.1 1.9 1.9 3.8-4"/></svg>`;
+  }
+  if (modeName === 'auto') {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${outer}<text x="12" y="15.2" text-anchor="middle" font-size="9.5" font-weight="700" fill="currentColor" font-family="system-ui, sans-serif">A</text></svg>`;
+  }
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${outer}<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M12 8.2v4.3"/><circle cx="12" cy="15.7" r="1.1" fill="currentColor"/></svg>`;
+}
+
+const CHECK_SVG =
+  '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m5.5 12.5 4.2 4.2 8.8-9"/></svg>';
+
 let locale: Locale = resolveLocale('auto');
 let mode: BarMode = 'idle';
+let permissionMode: PermissionMode = 'auto';
+let openMenuSurface: 'card' | 'pill' | null = null;
+let paused = false;
 let listening = false;
 let voiceCapture = false;
 let wakeNames = '';
+let persistentMode = false;
+let steerFlashTimer: number | undefined;
+const pillEl = $<HTMLElement>('.pill');
+
+function setPersistentMode(on: boolean): void {
+  persistentMode = on;
+  for (const btn of persistentBtns) {
+    btn.setAttribute('aria-pressed', String(on));
+  }
+}
 
 function primaryWakeName(): string {
   return (
@@ -44,9 +107,92 @@ function primaryWakeName(): string {
   );
 }
 
+function renderPermission(): void {
+  const currentLabel = t(locale, PERM_KEY[permissionMode]);
+  const titleText = `${t(locale, 'bar.perm.title')} (${currentLabel})`;
+  for (const btn of permBtns) {
+    btn.dataset.mode = permissionMode;
+    btn.title = titleText;
+    btn.setAttribute('aria-label', titleText);
+    btn.setAttribute(
+      'aria-expanded',
+      String(openMenuSurface === btn.dataset.surface),
+    );
+    btn.innerHTML = shieldSvg(
+      permissionMode,
+      btn.dataset.surface === 'pill' ? 17 : 19,
+    );
+  }
+  for (const menu of permMenus) {
+    const surface = menu.dataset.permMenu as 'card' | 'pill';
+    menu.hidden = openMenuSurface !== surface;
+    menu.replaceChildren();
+    for (const itemMode of PERMISSION_MODES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'perm-menu__item';
+      btn.role = 'menuitemradio';
+      btn.dataset.action = 'permission-pick';
+      btn.dataset.mode = itemMode;
+      btn.setAttribute('aria-checked', String(itemMode === permissionMode));
+
+      const icon = document.createElement('span');
+      icon.className = 'perm-menu__icon';
+      icon.innerHTML = shieldSvg(itemMode, 16);
+
+      const label = document.createElement('span');
+      label.className = 'perm-menu__label';
+      label.textContent = t(locale, PERM_KEY[itemMode]);
+
+      const check = document.createElement('span');
+      check.className = 'perm-menu__check';
+      check.innerHTML = CHECK_SVG;
+
+      btn.append(icon, label, check);
+      menu.append(btn);
+    }
+  }
+}
+
+function closePermissionMenu(): void {
+  if (!openMenuSurface) return;
+  openMenuSurface = null;
+  renderPermission();
+  sendLayout();
+}
+
+function togglePermissionMenu(surface: 'card' | 'pill'): void {
+  openMenuSurface = openMenuSurface === surface ? null : surface;
+  renderPermission();
+  requestAnimationFrame(sendLayout);
+}
+
+function setPermissionMode(next: unknown): void {
+  const raw = String(next ?? 'auto');
+  if ((PERMISSION_MODES as readonly string[]).includes(raw)) {
+    permissionMode = raw as PermissionMode;
+  }
+  renderPermission();
+}
+
+function renderPauseState(): void {
+  pillOrb.dataset.paused = String(paused);
+  pauseBtn.hidden = paused;
+  resumeBtn.hidden = !paused;
+  endBtn.hidden = !paused;
+}
+
+function setPaused(on: boolean): void {
+  paused = on;
+  renderPauseState();
+  if (on) pillStatus.textContent = t(locale, 'bar.pill.pausedStatus');
+}
+
 function applyLocale(setting: string): void {
   locale = resolveLocale(setting);
   applyI18n(locale);
+  renderPermission();
+  renderPauseState();
   setListening(listening);
 }
 
@@ -77,14 +223,20 @@ function setListening(on: boolean): void {
 
 function startWorking(): void {
   clearRun();
+  closePermissionMenu();
   context.hidden = true;
-  stopBtn.disabled = false;
+  pauseBtn.disabled = false;
+  resumeBtn.disabled = false;
+  endBtn.disabled = false;
+  setPaused(false);
   pillStatus.textContent = t(locale, 'bar.pill.looking');
   setMode('working');
 }
 
 function setMode(next: BarMode): void {
   mode = next;
+  openMenuSurface = null;
+  renderPermission();
   root.dataset.mode = next;
   confirmBox.hidden = next !== 'confirm';
   answer.hidden = next !== 'done';
@@ -95,10 +247,18 @@ function setMode(next: BarMode): void {
 
 function sendLayout(): void {
   if (mode === 'working') {
-    api.layout(mode, 0);
+    api.layout(mode, openMenuSurface === 'pill' ? 270 : 0);
     return;
   }
-  const h = Math.ceil(card.getBoundingClientRect().height);
+  const cardRect = card.getBoundingClientRect();
+  let bottom = cardRect.bottom;
+  if (openMenuSurface === 'card') {
+    const menu = document.querySelector<HTMLElement>('[data-perm-menu="card"]');
+    if (menu && !menu.hidden) {
+      bottom = Math.max(bottom, menu.getBoundingClientRect().bottom);
+    }
+  }
+  const h = Math.ceil(bottom - cardRect.top);
   if (h <= 0) return;
   api.layout(mode, h + 36);
 }
@@ -115,11 +275,14 @@ function note(kind: string, text: string): void {
 
 function clearRun(): void {
   feed.replaceChildren();
-  answerText.textContent = '';
+  answerText.replaceChildren();
 }
 
+let currentReviewId = '';
 function decide(ok: boolean): void {
-  api.command('task.confirm', { ok });
+  if (mode !== 'confirm') return;
+  api.command('task.confirm', { ok, review_id: currentReviewId });
+  currentReviewId = '';
   setMode('working');
 }
 
@@ -150,6 +313,7 @@ const handlers: Record<string, (event: EngineEvent) => void> = {
   say: (event) => note('say', String(event.text ?? '')),
   error: (event) => note('error', String(event.text ?? '')),
   confirm: (event) => {
+    currentReviewId = String(event.review_id ?? '');
     confirmText.textContent = String(event.text ?? '');
     setMode('confirm');
   },
@@ -169,55 +333,136 @@ const handlers: Record<string, (event: EngineEvent) => void> = {
   working: (event) => {
     if (event.on && mode !== 'working') startWorking();
     if (!event.on) {
-      stopBtn.disabled = false;
+      pauseBtn.disabled = false;
+      resumeBtn.disabled = false;
+      endBtn.disabled = false;
+      setPaused(false);
       if (mode === 'working' || mode === 'confirm') setMode('done'); // also covers an engine restart
     }
   },
+  paused: (event) => {
+    setPaused(Boolean(event.on));
+  },
   finished: (event) => {
-    stopBtn.disabled = false;
+    pauseBtn.disabled = false;
+    resumeBtn.disabled = false;
+    endBtn.disabled = false;
+    setPaused(false);
     const text = String(event.answer ?? '');
-    answerText.textContent = text;
+    renderMarkdown(answerText, text);
     answerText.toggleAttribute('hidden', !text);
     setMode('done');
   },
   'theme.changed': (event) => {
     applyTheme(String(event.ui_theme ?? 'auto'));
   },
+  'permission.changed': (event) => {
+    setPermissionMode(event.permission_mode);
+  },
+  'persistent.changed': (event) => {
+    setPersistentMode(Boolean(event.persistent_mode));
+  },
+  'persistent.tick': (event) => {
+    const round = Number(event.round ?? 1);
+    const maxRounds = Number(event.max_rounds ?? 20);
+    const capped = Boolean(event.capped);
+    pillStatus.textContent = capped
+      ? locale === 'zh-CN'
+        ? `持久模式已达上限 (${round}/${maxRounds})`
+        : `Persistent cap reached (${round}/${maxRounds})`
+      : locale === 'zh-CN'
+        ? `持久模式 · 第 ${round}/${maxRounds} 轮`
+        : `Persistent · ${round}/${maxRounds}`;
+  },
+  steer: (event) => {
+    const text = String(event.text ?? '').trim();
+    if (!text) return;
+    pillStatus.textContent =
+      locale === 'zh-CN' ? `已收到纠偏：${text}` : `Steering: ${text}`;
+    pillEl.classList.add('pill--steer');
+    window.clearTimeout(steerFlashTimer);
+    steerFlashTimer = window.setTimeout(
+      () => pillEl.classList.remove('pill--steer'),
+      1800,
+    );
+  },
 };
 
 api.onEvent((event) => handlers[event.type]?.(event));
 
 document.addEventListener('click', (event) => {
-  const action = (event.target as HTMLElement).closest<HTMLElement>(
-    '[data-action]',
-  )?.dataset.action;
+  const target = event.target as HTMLElement;
+  const actionEl = target.closest<HTMLElement>('[data-action]');
+  const action = actionEl?.dataset.action;
+
+  if (action === 'permission-menu') {
+    const surface = actionEl?.dataset.surface as 'card' | 'pill' | undefined;
+    if (surface) togglePermissionMenu(surface);
+    return;
+  }
+  if (action === 'permission-pick') {
+    const picked = actionEl?.dataset.mode;
+    if (picked) {
+      setPermissionMode(picked);
+      api.command('permission.set', { mode: picked });
+    }
+    closePermissionMenu();
+    return;
+  }
+  if (openMenuSurface && !target.closest('.perm-wrap')) {
+    closePermissionMenu();
+  }
+
   if (action === 'settings') api.ui('settings:open');
+  if (action === 'persistent-toggle') {
+    const next = !persistentMode;
+    setPersistentMode(next);
+    api.command('persistent.set', { enabled: next });
+  }
   if (action === 'mic') {
     if (listening)
       api.command('voice.stop', { cancel: true }); // mute
     else api.command('voice.start');
   }
-  if (action === 'stop') {
-    stopBtn.disabled = true;
-    pillStatus.textContent = locale === 'zh-CN' ? '正在停止…' : 'Stopping…';
+  if (action === 'pause') {
+    setPaused(true);
+    api.command('task.pause');
+  }
+  if (action === 'resume') {
+    setPaused(false);
+    pillStatus.textContent = locale === 'zh-CN' ? '正在继续…' : 'Continuing…';
+    api.command('task.resume');
+  }
+  if (action === 'force-stop') {
+    pauseBtn.disabled = true;
+    resumeBtn.disabled = true;
+    endBtn.disabled = true;
+    setPaused(false);
+    pillStatus.textContent = locale === 'zh-CN' ? '正在结束…' : 'Stopping…';
     api.command('task.stop');
   }
   if (action === 'voice-cancel') {
     api.command('voice.cancel');
     api.ui('bar:hide');
   }
-  if (action === 'allow') decide(true);
+  if (action === 'allow' && event.isTrusted) decide(true);
   if (action === 'deny') decide(false);
   if (action === 'new-chat') {
-    api.command('chat.new');
+    closePermissionMenu();
+    api.command('chat.new', mode === 'working' ? { force: true } : {});
     clearRun();
     heard.textContent = '';
+    setPaused(false);
     setMode('idle');
   }
 });
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (openMenuSurface) {
+    closePermissionMenu();
+    return;
+  }
   if (mode === 'confirm') decide(false);
   else if (mode === 'idle' || mode === 'done') {
     if (voiceCapture) api.command('voice.cancel');
@@ -237,10 +482,14 @@ void api.request('hello').then((hello) => {
     listening?: boolean;
     ui_language?: string;
     ui_theme?: string;
+    permission_mode?: string;
+    persistent_mode?: boolean;
     wake_names?: string;
   };
   wakeNames = res.wake_names ?? '';
   if (res.ui_theme) applyTheme(res.ui_theme);
   if (res.ui_language) applyLocale(res.ui_language);
+  if (res.permission_mode) setPermissionMode(res.permission_mode);
+  setPersistentMode(Boolean(res.persistent_mode));
   setListening(Boolean(res.listening));
 });

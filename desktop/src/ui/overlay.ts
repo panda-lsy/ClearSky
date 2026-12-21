@@ -231,54 +231,33 @@ function arrow(a: Point, b: Point, color: string): void {
   ctx.fill();
 }
 
-function wrap(text: string, maxWidth: number): string[] {
-  const lines: string[] = [];
-  for (const paragraph of text.split(/\r?\n/)) {
-    let line = '';
-    const pushToken = (token: string) => {
-      if (!token) return;
-      const next = line ? `${line} ${token}` : token;
-      if (ctx.measureText(next).width <= maxWidth) {
-        line = next;
-        return;
-      }
-      if (line) {
-        lines.push(line);
-        line = '';
-      }
-      if (ctx.measureText(token).width <= maxWidth) {
-        line = token;
-        return;
-      }
-      // Break long CJK phrases or unbroken tokens character by character.
-      for (const ch of Array.from(token)) {
-        const candidate = line + ch;
-        if (ctx.measureText(candidate).width > maxWidth && line) {
-          lines.push(line);
-          line = ch;
-        } else {
-          line = candidate;
-        }
-      }
-    };
-    for (const word of paragraph.trim().split(/\s+/)) pushToken(word);
-    if (line) lines.push(line);
+function fitSingleLine(text: string, maxWidth: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  if (ctx.measureText(flat).width <= maxWidth) return flat;
+  const chars = Array.from(flat);
+  let lo = 1;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${chars.slice(0, mid).join('').trimEnd()}…`;
+    if (ctx.measureText(candidate).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
   }
-  return lines.slice(0, 6);
+  return `${chars.slice(0, lo).join('').trimEnd()}…`;
 }
 
 function drawCaption(text: string): void {
   ctx.save();
   ctx.font = `600 19px ${FONT}`;
   const maxWidth = Math.min(innerWidth - 120, 860);
-  const lines = wrap(text, maxWidth);
-  if (!lines.length) {
+  const line = fitSingleLine(text, maxWidth);
+  if (!line) {
     ctx.restore();
     return;
   }
-  const lineHeight = 27;
-  const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 48;
-  const h = lines.length * lineHeight + 28;
+  const w = Math.min(ctx.measureText(line).width + 48, maxWidth + 48);
+  const h = 52;
   const x = (innerWidth - w) / 2;
   const y = innerHeight - h - 96;
   ctx.fillStyle = captionBg;
@@ -290,9 +269,7 @@ function drawCaption(text: string): void {
   ctx.fillStyle = captionFg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  lines.forEach((l, i) =>
-    ctx.fillText(l, innerWidth / 2, y + 14 + lineHeight * (i + 0.5)),
-  );
+  ctx.fillText(line, innerWidth / 2, y + h / 2);
   ctx.restore();
 }
 

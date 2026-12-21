@@ -106,7 +106,79 @@ const handlers: Record<string, (event: EngineEvent) => void> = {
 
 api.onEvent((event) => handlers[event.type]?.(event));
 applyTheme('auto');
-beacon.addEventListener('click', () => api.ui('bar:show'));
+
+let pointerOverCount = 0;
+let dragOrigin: { x: number; y: number } | null = null;
+let dragging = false;
+let suppressNextClick = false;
+
+function enterInteractive(): void {
+  pointerOverCount += 1;
+  api.ui('beacon:hit-enter');
+}
+
+function leaveInteractive(): void {
+  pointerOverCount = Math.max(0, pointerOverCount - 1);
+  if (pointerOverCount === 0 && !dragOrigin) {
+    api.ui('beacon:hit-leave');
+  }
+}
+
+for (const el of [beacon, hint]) {
+  el.addEventListener('pointerenter', enterInteractive);
+  el.addEventListener('pointerleave', leaveInteractive);
+}
+
+beacon.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  dragOrigin = { x: event.screenX, y: event.screenY };
+  dragging = false;
+  beacon.setPointerCapture(event.pointerId);
+  api.ui('beacon:hit-enter');
+  api.ui('beacon:drag-start');
+});
+
+beacon.addEventListener('pointermove', (event) => {
+  if (!dragOrigin) return;
+  const dx = event.screenX - dragOrigin.x;
+  const dy = event.screenY - dragOrigin.y;
+  if (!dragging && Math.hypot(dx, dy) >= 4) {
+    dragging = true;
+    beacon.dataset.dragging = 'true';
+  }
+  if (dragging) {
+    api.ui('beacon:drag-move', { dx, dy });
+  }
+});
+
+function finishDrag(event: PointerEvent): void {
+  if (!dragOrigin) return;
+  if (beacon.hasPointerCapture(event.pointerId)) {
+    beacon.releasePointerCapture(event.pointerId);
+  }
+  const wasDragging = dragging;
+  dragOrigin = null;
+  dragging = false;
+  delete beacon.dataset.dragging;
+  api.ui('beacon:drag-end');
+  if (wasDragging) {
+    suppressNextClick = true;
+    window.setTimeout(() => {
+      suppressNextClick = false;
+    }, 120);
+  }
+  if (pointerOverCount === 0) {
+    api.ui('beacon:hit-leave');
+  }
+}
+
+beacon.addEventListener('pointerup', finishDrag);
+beacon.addEventListener('pointercancel', finishDrag);
+
+beacon.addEventListener('click', () => {
+  if (suppressNextClick) return;
+  api.ui('bar:show');
+});
 beacon.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   api.ui('beacon:menu');

@@ -20,6 +20,7 @@ const en = {
   'tray.open': 'Open ClearSky',
   'tray.history': 'History & Context',
   'tray.settings': 'Settings',
+  'tray.ghostPill': 'Ghost click-through pill',
   'tray.autostart': 'Start with Windows',
   'tray.quit': 'Quit ClearSky',
   'settings.windowTitle': 'ClearSky settings',
@@ -33,6 +34,12 @@ const en = {
   'bar.mic.on': 'Turn the microphone on',
   'bar.mic.off': 'Turn the microphone off',
   'bar.settings': 'Settings',
+  'bar.newChat': 'New chat',
+  'bar.perm.approve': 'Ask',
+  'bar.perm.auto': 'Auto',
+  'bar.perm.full': 'Full',
+  'bar.perm.unrestricted': 'Unrestricted',
+  'bar.perm.title': 'Permission mode (click to switch for this session)',
   'bar.confirm.hint': 'Say “yes” or “no”',
   'bar.confirm.deny': 'Deny',
   'bar.confirm.allow': 'Allow',
@@ -40,7 +47,11 @@ const en = {
   'bar.pill.aria': 'ClearSky is working',
   'bar.pill.looking': 'Looking at the screen',
   'bar.pill.stop': 'Stop',
-  'bar.pill.stopTitle': 'Stop (Esc twice)',
+  'bar.pill.continue': 'Continue',
+  'bar.pill.stopTitle': 'Pause / Continue',
+  'bar.pill.end': 'End',
+  'bar.pill.endTitle': 'Force stop immediately',
+  'bar.pill.pausedStatus': 'Paused — click Continue or End',
 
   // Beacon
   'beacon.aria': 'ClearSky: open the bar',
@@ -79,8 +90,7 @@ const en = {
   'settings.model.fetch': 'Fetch models',
   'settings.model.test': 'Test latency',
   'settings.model.testing': 'Testing response & latency…',
-  'settings.model.testOk':
-    'OK · TTFT {ttft} ms · Total {total} ms · “{reply}”',
+  'settings.model.testOk': 'OK · TTFT {ttft} ms · Total {total} ms · “{reply}”',
   'settings.model.testError': 'Test failed: ',
   'settings.customEndpoint': 'Custom endpoint',
   'settings.baseUrl': 'Base URL',
@@ -95,10 +105,65 @@ const en = {
   'settings.theme.auto': 'Follow system',
   'settings.theme.light': 'Light',
   'settings.theme.dark': 'Dark',
+  'settings.opacity': 'Floating bar opacity',
+  'settings.opacity.help':
+    'Adjust the transparency of the floating bar and status dot (40%–100%).',
   'settings.nav.general': 'General',
+  'settings.nav.appearance': 'Appearance',
+  'settings.nav.permissions': 'Permissions',
+  'settings.nav.memory': 'Memory',
+  'settings.nav.skills': 'Skills',
   'settings.nav.asr': 'Speech recognition (ASR)',
   'settings.nav.tts': 'Text to speech (TTS)',
   'settings.nav.llm': 'LLM models',
+  'settings.permissions.mode': 'Default permission mode',
+  'settings.permissions.mode.approve': 'Ask before every action',
+  'settings.permissions.mode.auto': 'Auto review (recommended)',
+  'settings.permissions.mode.full': 'Full access (still checks risky words)',
+  'settings.permissions.mode.unrestricted':
+    'Unrestricted (ignores risky words)',
+  'settings.permissions.mode.help':
+    'Switch modes from the floating bar. Shell commands, browser tab listings and external MCP tools always require a decision on the current desktop confirmation card.',
+  'settings.permissions.riskyWords': 'Risky words',
+  'settings.permissions.riskyWords.placeholder':
+    'e.g. transfer, delete all, drop database',
+  'settings.permissions.riskyWords.help':
+    'Built-in risky words are locked by default—click the lock icon to unlock and edit/remove them. You can also add your own rows (ignored in Unrestricted mode).',
+  'settings.permissions.addWord': '+ Add risky word',
+  'settings.permissions.defaultBadge': 'Default',
+  'settings.permissions.lock': 'Locked default (click to unlock)',
+  'settings.permissions.unlock': 'Unlocked (click to re-lock)',
+  'settings.permissions.deleteWord': 'Remove',
+  'settings.section.dnd': 'Do Not Disturb',
+  'settings.dnd.enabled': 'Enable quiet hours (no proactive interruptions)',
+  'settings.dnd.start': 'Start time',
+  'settings.dnd.end': 'End time',
+  'settings.dnd.fullscreen':
+    'Pause proactive interruptions when another app is fullscreen',
+  'settings.dnd.help':
+    'Suppresses passive voice wake and spoken notifications during quiet hours or fullscreen apps. Manual hotkey/click summons always work.',
+  'settings.memory.enabled': 'Automatically remember preferences and key facts',
+  'settings.memory.help':
+    'When enabled, ClearSky saves enduring preferences and facts locally and applies them in future chats. Click any item to inspect details.',
+  'settings.memory.empty': 'No saved memories yet.',
+  'settings.memory.clearAll': 'Clear all',
+  'settings.memory.delete': 'Delete',
+  'settings.skills.lead':
+    'Import local SKILL.md workflows or copy a prompt so another AI agent (Claude Code, Cursor, Gemini CLI, Codex) can install skills directly into ClearSky.',
+  'settings.skills.refresh': 'Refresh skills',
+  'settings.skills.refreshed': 'Skills reloaded ({n} total).',
+  'settings.skills.copyPrompt': 'Copy import prompt for other agents',
+  'settings.skills.copied': 'Copied! Paste into any agent to import a skill.',
+  'settings.skills.pathLabel': 'Import from local folder or SKILL.md path',
+  'settings.skills.pathPlaceholder': 'e.g. C:\\path\\to\\my-skill or SKILL.md',
+  'settings.skills.contentLabel': 'Or paste SKILL.md markdown directly',
+  'settings.skills.contentPlaceholder':
+    '---\nname: my-skill\ndescription: When to use this skill\n---\n\n# Instructions\n...',
+  'settings.skills.import': 'Import skill',
+  'settings.skills.empty': 'No skills imported yet.',
+  'settings.skills.enabled': 'Enabled',
+  'settings.skills.disabled': 'Disabled',
+  'settings.skills.delete': 'Delete',
   'settings.loading': 'Loading settings…',
   'settings.retry': 'Retry',
 
@@ -149,7 +214,23 @@ const en = {
   'settings.wakeNames.placeholder':
     'e.g. Jarvis, Assistant, Buddy (separate with commas)',
   'settings.wakeNames.help':
-    'Call ClearSky by any of these names in addition to “ClearSky” / “Sky” / “晴空” / “小天”.',
+    'Call ClearSky by any of these names in addition to “ClearSky” / “Sky” / “晴空” / “小天”. Once a conversation starts, follow-ups do not need the wake name until you start a new chat.',
+  'settings.userTitle': 'How ClearSky addresses you',
+  'settings.userTitle.placeholder': 'e.g. Sir, Boss, Captain, Alex',
+  'settings.userTitle.help':
+    'Optional title or nickname ClearSky uses when replying or speaking to you.',
+  'settings.persistentMode':
+    'Persistent mode (ongoing tasks auto-continue after reporting progress)',
+  'settings.persistentInterval': 'Persistent check interval (seconds)',
+  'settings.persistentMaxRounds': 'Persistent max rounds (safety cap)',
+  'settings.intentFilter':
+    'Experimental: Distinguish commands to ClearSky from side-chat with others',
+  'settings.intentFilterModel':
+    'Optional fast model for intent filter (leave blank to reuse main model)',
+  'settings.intentFilterModel.placeholder': 'e.g. gpt-4o-mini / qwen2.5:1.5b',
+  'settings.ghostPill':
+    'Ghost pill mode (working floating bar is translucent and click-through)',
+  'bar.persistent.title': 'Persistent mode (auto-continue ongoing tasks)',
   'settings.voiceprint.section': 'Voiceprint (saved locally)',
   'settings.voiceprint.enable':
     'Only respond to my voice (local voiceprint verification)',
@@ -193,8 +274,13 @@ const en = {
   'settings.voicesLegend': 'Click a name to hear it',
 
   // Instructions & memory
-  'settings.section.instructions': 'Your instructions',
-  'settings.instructionsLabel': 'Rules ClearSky follows on every task',
+  'settings.section.instructions': 'System prompt & instructions',
+  'settings.systemPromptLabel': 'System prompt (leave blank to use default)',
+  'settings.systemPromptHelp':
+    'Supports {assistant_name} placeholder; screen coordinate rules are added automatically.',
+  'settings.systemPromptLoadDefault': 'Load default',
+  'settings.systemPromptReset': 'Reset to default',
+  'settings.instructionsLabel': 'Additional rules on every task',
   'settings.instructionsPlaceholder':
     'For example: answer in Chinese. Use Chrome for anything on the web.',
   'settings.memoryHelp':
@@ -266,6 +352,7 @@ const zh: Record<MessageKey, string> = {
   'tray.open': '打开 ClearSky',
   'tray.history': '对话记录与上下文',
   'tray.settings': '设置',
+  'tray.ghostPill': '幽灵穿透悬浮窗',
   'tray.autostart': '开机自动启动',
   'tray.quit': '退出 ClearSky',
   'settings.windowTitle': 'ClearSky 设置',
@@ -279,6 +366,12 @@ const zh: Record<MessageKey, string> = {
   'bar.mic.on': '开启麦克风',
   'bar.mic.off': '关闭麦克风',
   'bar.settings': '设置',
+  'bar.newChat': '新对话',
+  'bar.perm.approve': '需批准',
+  'bar.perm.auto': '自动审查',
+  'bar.perm.full': '完全权限',
+  'bar.perm.unrestricted': '无限制',
+  'bar.perm.title': '权限模式（点击切换本次应用所有对话权限）',
   'bar.confirm.hint': '可以说“是 / 允许”或“不要 / 取消”',
   'bar.confirm.deny': '拒绝',
   'bar.confirm.allow': '允许',
@@ -286,7 +379,11 @@ const zh: Record<MessageKey, string> = {
   'bar.pill.aria': 'ClearSky 正在执行',
   'bar.pill.looking': '正在查看屏幕',
   'bar.pill.stop': '停止',
-  'bar.pill.stopTitle': '停止（连按两次 Esc）',
+  'bar.pill.continue': '继续',
+  'bar.pill.stopTitle': '暂停 / 继续执行',
+  'bar.pill.end': '结束',
+  'bar.pill.endTitle': '立即强制停止当前任务',
+  'bar.pill.pausedStatus': '已暂停 — 可点击继续或结束',
 
   // Beacon
   'beacon.aria': 'ClearSky：打开浮条',
@@ -339,10 +436,62 @@ const zh: Record<MessageKey, string> = {
   'settings.theme.auto': '跟随系统',
   'settings.theme.light': '浅色模式',
   'settings.theme.dark': '夜间模式',
+  'settings.opacity': '悬浮窗透明度',
+  'settings.opacity.help': '调整悬浮栏与状态点的透明度（40%–100%）。',
   'settings.nav.general': '通用设置',
+  'settings.nav.appearance': '外观',
+  'settings.nav.permissions': '权限',
+  'settings.nav.memory': '记忆',
+  'settings.nav.skills': '技能',
   'settings.nav.asr': '语音识别（ASR）',
   'settings.nav.tts': '语音合成（TTS）',
   'settings.nav.llm': 'LLM 大模型',
+  'settings.permissions.mode': '默认权限模式',
+  'settings.permissions.mode.approve': '需要批准（每次操作都确认）',
+  'settings.permissions.mode.auto': '自动审查（推荐）',
+  'settings.permissions.mode.full': '完全权限（仍拦截风险词）',
+  'settings.permissions.mode.unrestricted': '无限制模式（无视风险词）',
+  'settings.permissions.mode.help':
+    '可在悬浮栏切换权限模式。Shell 命令、浏览器标签列表和外部 MCP 工具始终需要在当前桌面确认卡上选择允许或拒绝。',
+  'settings.permissions.riskyWords': '风险词列表',
+  'settings.permissions.riskyWords.placeholder':
+    '输入风险词，例如：转账、删除全部…',
+  'settings.permissions.riskyWords.help':
+    '默认风险词右侧带有锁图标，点击解锁后可编辑或删除；也可以自行添加新行。在“自动审查”与“完全权限”模式下生效，“无限制模式”会无视所有风险词。',
+  'settings.permissions.addWord': '+ 添加风险词',
+  'settings.permissions.defaultBadge': '默认',
+  'settings.permissions.lock': '默认风险词已锁定（点击解锁）',
+  'settings.permissions.unlock': '已解锁（点击重新锁定）',
+  'settings.permissions.deleteWord': '删除',
+  'settings.section.dnd': '勿扰模式',
+  'settings.dnd.enabled': '启用勿扰时段（时段内不主动打扰）',
+  'settings.dnd.start': '开始时间',
+  'settings.dnd.end': '结束时间',
+  'settings.dnd.fullscreen': '当全屏应用运行时不主动打扰（游戏/演示/全屏视频）',
+  'settings.dnd.help':
+    '勿扰生效期间将暂停被动语音唤醒与主动语音播报；手动通过快捷键或点击呼出仍可正常使用。',
+  'settings.memory.enabled': '开启自动记忆（记住偏好与重要信息）',
+  'settings.memory.help':
+    '开启后，ClearSky 会自动记录你在对话中提到的长期偏好与重要事实；点击下方任意记忆条目可展开查看详细内容。',
+  'settings.memory.empty': '暂未保存任何记忆点。',
+  'settings.memory.clearAll': '清空全部',
+  'settings.memory.delete': '删除',
+  'settings.skills.lead':
+    '支持导入本地 SKILL.md 技能，或复制导入提示词交给其他 Agent（如 Claude Code、Cursor、Gemini CLI、Codex）直接帮你将技能写入 ClearSky。',
+  'settings.skills.refresh': '热刷新技能',
+  'settings.skills.refreshed': '已热刷新技能（共 {n} 个）。',
+  'settings.skills.copyPrompt': '复制提示词（让其他 Agent 帮忙导入）',
+  'settings.skills.copied': '已复制提示词，粘贴给其他 Agent 即可自动导入技能。',
+  'settings.skills.pathLabel': '从本地文件夹或 SKILL.md 路径导入',
+  'settings.skills.pathPlaceholder': '例如：C:\\path\\to\\my-skill 或 SKILL.md',
+  'settings.skills.contentLabel': '或直接粘贴 SKILL.md 内容',
+  'settings.skills.contentPlaceholder':
+    '---\nname: my-skill\ndescription: 触发场景说明\n---\n\n# 使用步骤\n...',
+  'settings.skills.import': '导入技能',
+  'settings.skills.empty': '暂未导入任何技能。',
+  'settings.skills.enabled': '已启用',
+  'settings.skills.disabled': '已停用',
+  'settings.skills.delete': '删除',
   'settings.loading': '正在加载设置…',
   'settings.retry': '重试',
 
@@ -392,7 +541,23 @@ const zh: Record<MessageKey, string> = {
   'settings.wakeNames.placeholder':
     '例如：贾维斯, 小助手, 旺财（多个用逗号分隔）',
   'settings.wakeNames.help':
-    '除默认的“晴空 / ClearSky / Sky / 小天”外，也可以用这些称呼唤醒或停止它。',
+    '除默认的“晴空 / ClearSky / Sky / 小天”外，也可以用这些称呼唤醒或停止它。开启对话后，在点击「新对话」前后续追问无需重复呼唤。',
+  'settings.userTitle': '对我的称呼',
+  'settings.userTitle.placeholder': '例如：先生、老板、船长、小李',
+  'settings.userTitle.help':
+    '设置后，ClearSky 在回复和语音播报中会自然地用这个称呼来称呼你。',
+  'settings.persistentMode':
+    '持久模式（持续性任务回复进度后自动继续，直到完成或手动停止）',
+  'settings.persistentInterval': '持久模式续跑间隔（秒）',
+  'settings.persistentMaxRounds': '持久模式最大续跑轮次（防超额上限）',
+  'settings.intentFilter':
+    '实验性：智能分辨是在命令 ClearSky 还是在和旁人闲聊（过滤无关对话）',
+  'settings.intentFilterModel':
+    '意图过滤独立轻量模型（留空则复用主模型，填轻量模型更快更省）',
+  'settings.intentFilterModel.placeholder': '例如：gpt-4o-mini / qwen2.5:1.5b',
+  'settings.ghostPill':
+    '幽灵模式（工作时底部悬浮窗半透明且全程鼠标穿透，可通过托盘/顶部状态灯操作）',
+  'bar.persistent.title': '持久模式（持续性任务回复后自动继续）',
   'settings.voiceprint.section': '声纹识别（本地保存）',
   'settings.voiceprint.enable':
     '仅响应我的声音（本地声纹核验，抗他人/环境误唤醒）',
@@ -436,8 +601,13 @@ const zh: Record<MessageKey, string> = {
   'settings.voicesLegend': '点击音色名称试听',
 
   // Instructions & memory
-  'settings.section.instructions': '自定义指令',
-  'settings.instructionsLabel': 'ClearSky 每次执行任务都会遵守的规则',
+  'settings.section.instructions': '系统提示词与自定义指令',
+  'settings.systemPromptLabel': '系统提示词（留空则使用默认提示词）',
+  'settings.systemPromptHelp':
+    '支持 {assistant_name} 占位符（自动替换为你设定的助手称呼），屏幕坐标规则会自动附加。',
+  'settings.systemPromptLoadDefault': '载入默认提示词',
+  'settings.systemPromptReset': '恢复默认',
+  'settings.instructionsLabel': '附加规则（每次执行任务都会遵守）',
   'settings.instructionsPlaceholder':
     '例如：始终使用中文回答；网页操作优先使用 Chrome。',
   'settings.memoryHelp': 'ClearSky 会记住当前对话上下文，直到你手动重置。',

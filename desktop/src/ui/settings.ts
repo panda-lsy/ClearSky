@@ -10,9 +10,11 @@ import {
 } from '../shared/i18n';
 import type {
   AsrModel,
+  MemoryItem,
   ModelTestResult,
   Provider,
   Settings,
+  SkillItem,
   TtsModel,
   VoiceprintStatus,
 } from '../shared/ipc';
@@ -34,7 +36,15 @@ const GROUPS: [Provider['kind'], MessageKey][] = [
   ['local', 'settings.group.local'],
 ];
 
-type ActiveSection = 'general' | 'asr' | 'tts' | 'provider';
+type ActiveSection =
+  | 'general'
+  | 'appearance'
+  | 'permissions'
+  | 'memory'
+  | 'skills'
+  | 'asr'
+  | 'tts'
+  | 'provider';
 
 const api = window.opensky;
 const $ = <T extends HTMLElement>(selector: string) =>
@@ -49,6 +59,23 @@ const hotkey = $<HTMLInputElement>('#hotkey');
 const microphone = $<HTMLSelectElement>('#microphone');
 const uiLanguage = $<HTMLSelectElement>('#ui_language');
 const uiTheme = $<HTMLSelectElement>('#ui_theme');
+const uiOpacity = $<HTMLInputElement>('#ui_opacity');
+const opacityOut = $('#opacity_out');
+const permissionMode = $<HTMLSelectElement>('#permission_mode');
+const riskyWordsList = $('#risky_words_list');
+const dndEnabled = $<HTMLInputElement>('#dnd_enabled');
+const dndStart = $<HTMLInputElement>('#dnd_start');
+const dndEnd = $<HTMLInputElement>('#dnd_end');
+const dndFullscreen = $<HTMLInputElement>('#dnd_fullscreen');
+const memoryEnabled = $<HTMLInputElement>('#memory_enabled');
+const memoryList = $('#memory_list');
+const memoryCount = $('#memory_count');
+const memoryClearBtn = $<HTMLButtonElement>('#memory_clear_all');
+const skillsDirCode = $('#skills_dir_code');
+const skillsStatus = $('#skills_status');
+const skillImportPath = $<HTMLInputElement>('#skill_import_path');
+const skillImportContent = $<HTMLTextAreaElement>('#skill_import_content');
+const skillsList = $('#skills_list');
 const themeToggleBtn = $<HTMLButtonElement>('#theme_toggle');
 const speechModel = $<HTMLSelectElement>('#speech_model');
 const asrSource = $<HTMLSelectElement>('#asr_source');
@@ -64,6 +91,7 @@ const asrProgress = $('#asr_progress');
 const asrProgressFill = $('#asr_progress_fill');
 const asrProgressText = $('#asr_progress_text');
 const wakeNamesInput = $<HTMLInputElement>('#wake_names');
+const userTitleInput = $<HTMLInputElement>('#user_title');
 const voiceprintEnabled = $<HTMLInputElement>('#voiceprint_enabled');
 const voiceprintStatusEl = $('#voiceprint_status');
 const voiceprintEnrollBtn = $<HTMLButtonElement>('#voiceprint_enroll');
@@ -76,6 +104,22 @@ $<HTMLImageElement>('.top__logo').src = logo;
 
 const SAVED_KEY_MASK = '••••••••••••••••';
 
+interface RiskyRow {
+  text: string;
+  isDefault: boolean;
+  defaultOrigin?: string;
+  locked: boolean;
+}
+
+const FALLBACK_DEFAULT_RISKY_WORDS = [
+  'rm -rf',
+  'del /',
+  'format ',
+  'drop table',
+  'shutdown',
+  'mkfs',
+];
+
 let settings: Settings | null = null;
 let selected: Provider;
 let activeSection: ActiveSection = 'provider';
@@ -83,7 +127,264 @@ let locale: Locale = resolveLocale('auto');
 let themeSetting = 'auto';
 let asrModels: AsrModel[] = [];
 let downloadingModel: string | null = null;
+let defaultRiskyWords: string[] = [...FALLBACK_DEFAULT_RISKY_WORDS];
+let riskyRows: RiskyRow[] = [];
+let memories: MemoryItem[] = [];
+let skillsItems: SkillItem[] = [];
 const ttsPercent: Record<string, number> = {};
+
+function renderMemories(): void {
+  memoryCount.textContent =
+    locale === 'zh-CN'
+      ? `已记住 ${memories.length} 条`
+      : `${memories.length} saved`;
+  memoryClearBtn.disabled = memories.length === 0;
+  memoryList.replaceChildren();
+  if (!memories.length) {
+    const empty = document.createElement('p');
+    empty.className = 'entity-empty';
+    empty.textContent = t(locale, 'settings.memory.empty');
+    memoryList.append(empty);
+    return;
+  }
+  for (const item of memories) {
+    const card = document.createElement('details');
+    card.className = 'entity-card';
+
+    const summary = document.createElement('summary');
+    summary.className = 'entity-card__summary';
+    const meta = document.createElement('div');
+    meta.className = 'entity-card__meta';
+    const title = document.createElement('span');
+    title.className = 'entity-card__title';
+    title.textContent = item.title;
+    const sub = document.createElement('span');
+    sub.className = 'entity-card__sub';
+    sub.textContent = `${item.updated_at || item.created_at} · ${item.summary || item.detail}`;
+    meta.append(title, sub);
+    summary.append(meta);
+
+    const body = document.createElement('div');
+    body.className = 'entity-card__body';
+    const detail = document.createElement('p');
+    detail.className = 'entity-card__detail';
+    detail.textContent = item.detail;
+    const actions = document.createElement('div');
+    actions.className = 'entity-card__actions';
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn--small btn--danger';
+    delBtn.textContent = t(locale, 'settings.memory.delete');
+    delBtn.addEventListener('click', () => {
+      void api
+        .request('memories.delete', { memory_id: item.id })
+        .then((res) => {
+          const data = res as { memories?: MemoryItem[] };
+          memories = data.memories ?? [];
+          renderMemories();
+          renderNav();
+        })
+        .catch((err) => say((err as Error).message, 'error'));
+    });
+    actions.append(delBtn);
+    body.append(detail, actions);
+    card.append(summary, body);
+    memoryList.append(card);
+  }
+}
+
+function renderSkills(): void {
+  skillsList.replaceChildren();
+  if (!skillsItems.length) {
+    const empty = document.createElement('p');
+    empty.className = 'entity-empty';
+    empty.textContent = t(locale, 'settings.skills.empty');
+    skillsList.append(empty);
+    return;
+  }
+  for (const item of skillsItems) {
+    const card = document.createElement('details');
+    card.className = 'entity-card';
+
+    const summary = document.createElement('summary');
+    summary.className = 'entity-card__summary';
+    const meta = document.createElement('div');
+    meta.className = 'entity-card__meta';
+    const title = document.createElement('span');
+    title.className = 'entity-card__title';
+    title.textContent = item.name;
+    const sub = document.createElement('span');
+    sub.className = 'entity-card__sub';
+    sub.textContent = item.description || item.path;
+    meta.append(title, sub);
+
+    const badge = document.createElement('span');
+    badge.className = item.enabled ? 'badge' : 'badge badge--off';
+    badge.textContent = t(
+      locale,
+      item.enabled ? 'settings.skills.enabled' : 'settings.skills.disabled',
+    );
+    summary.append(meta, badge);
+
+    const body = document.createElement('div');
+    body.className = 'entity-card__body';
+    const code = document.createElement('pre');
+    code.className = 'entity-card__code';
+    code.textContent = item.content;
+    const actions = document.createElement('div');
+    actions.className = 'entity-card__actions';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'btn btn--small';
+    toggleBtn.textContent = item.enabled
+      ? locale === 'zh-CN'
+        ? '停用'
+        : 'Disable'
+      : locale === 'zh-CN'
+        ? '启用'
+        : 'Enable';
+    toggleBtn.addEventListener('click', () => {
+      void api
+        .request('skills.toggle', { skill_id: item.id, enabled: !item.enabled })
+        .then((res) => {
+          const data = res as { skills?: SkillItem[] };
+          skillsItems = data.skills ?? [];
+          renderSkills();
+          renderNav();
+        })
+        .catch((err) => say((err as Error).message, 'error'));
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn--small btn--danger';
+    delBtn.textContent = t(locale, 'settings.skills.delete');
+    delBtn.addEventListener('click', () => {
+      void api
+        .request('skills.delete', { skill_id: item.id })
+        .then((res) => {
+          const data = res as { skills?: SkillItem[] };
+          skillsItems = data.skills ?? [];
+          renderSkills();
+          renderNav();
+        })
+        .catch((err) => say((err as Error).message, 'error'));
+    });
+
+    actions.append(toggleBtn, delBtn);
+    body.append(code, actions);
+    card.append(summary, body);
+    skillsList.append(card);
+  }
+}
+
+function splitRiskyWords(raw: string | undefined): string[] {
+  return String(raw ?? '')
+    .split(/[,，、;；\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function renderRiskyRows(focusIndex = -1): void {
+  riskyWordsList.replaceChildren();
+  riskyRows.forEach((row, index) => {
+    const item = document.createElement('div');
+    item.className = 'risky-row';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'risky-row__input';
+    input.spellcheck = false;
+    input.value = row.text;
+    input.readOnly = row.locked;
+    input.placeholder = t(
+      locale,
+      'settings.permissions.riskyWords.placeholder',
+    );
+    input.addEventListener('input', () => {
+      row.text = input.value;
+    });
+    item.append(input);
+
+    if (row.isDefault) {
+      const badge = document.createElement('span');
+      badge.className = 'badge badge--off risky-row__badge';
+      badge.textContent = t(locale, 'settings.permissions.defaultBadge');
+      item.append(badge);
+
+      const lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'risky-row__icon risky-row__lock';
+      lockBtn.dataset.locked = String(row.locked);
+      const lockTitle = t(
+        locale,
+        row.locked
+          ? 'settings.permissions.lock'
+          : 'settings.permissions.unlock',
+      );
+      lockBtn.title = lockTitle;
+      lockBtn.setAttribute('aria-label', lockTitle);
+      lockBtn.innerHTML = row.locked
+        ? '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M17 10h-1V8a4 4 0 0 0-8 0v2H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2Zm-7-2a2 2 0 1 1 4 0v2h-4V8Z"/></svg>'
+        : '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M17 10h-7V8a2 2 0 0 1 3.7-1 .99.99 0 0 0 1.7-1A4 4 0 0 0 8 8v2H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2Z"/></svg>';
+      lockBtn.addEventListener('click', () => {
+        row.locked = !row.locked;
+        renderRiskyRows(row.locked ? -1 : index);
+      });
+      item.append(lockBtn);
+    }
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'risky-row__icon risky-row__del';
+    delBtn.disabled = row.locked;
+    const delTitle = t(locale, 'settings.permissions.deleteWord');
+    delBtn.title = delTitle;
+    delBtn.setAttribute('aria-label', delTitle);
+    delBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M18.3 5.7a1 1 0 0 0-1.4 0L12 10.6 7.1 5.7a1 1 0 1 0-1.4 1.4l4.9 4.9-4.9 4.9a1 1 0 1 0 1.4 1.4l4.9-4.9 4.9 4.9a1 1 0 0 0 1.4-1.4L13.4 12l4.9-4.9a1 1 0 0 0 0-1.4Z"/></svg>';
+    delBtn.addEventListener('click', () => {
+      if (row.locked) return;
+      riskyRows.splice(index, 1);
+      renderRiskyRows();
+    });
+    item.append(delBtn);
+
+    riskyWordsList.append(item);
+    if (index === focusIndex) {
+      input.focus();
+      input.select();
+    }
+  });
+}
+
+function serializeRiskyRows(): {
+  risky_words: string;
+  disabled_default_risky_words: string;
+} {
+  const custom: string[] = [];
+  const keptDefaults = new Set<string>();
+  for (const row of riskyRows) {
+    if (
+      row.isDefault &&
+      row.defaultOrigin &&
+      row.text.trim().toLowerCase() === row.defaultOrigin.trim().toLowerCase()
+    ) {
+      keptDefaults.add(row.defaultOrigin.trim().toLowerCase());
+      continue;
+    }
+    const trimmed = row.text.trim();
+    if (trimmed) custom.push(trimmed);
+  }
+  const disabledDefaults = defaultRiskyWords.filter(
+    (w) => !keptDefaults.has(w.trim().toLowerCase()),
+  );
+  return {
+    risky_words: custom.join(', '),
+    disabled_default_risky_words: disabledDefaults.join(', '),
+  };
+}
 let ttsPreviewing: string | null = null;
 let ttsPreviewState: 'idle' | 'loading' | 'speaking' = 'idle';
 const collapsedGroups: Record<string, boolean> = {};
@@ -314,6 +615,10 @@ function showSection(section: ActiveSection): void {
   activeSection = section;
   $('.provider-detail').hidden = section !== 'provider';
   $('.general-detail').hidden = section !== 'general';
+  $('.appearance-detail').hidden = section !== 'appearance';
+  $('.permissions-detail').hidden = section !== 'permissions';
+  $('.memory-detail').hidden = section !== 'memory';
+  $('.skills-detail').hidden = section !== 'skills';
   $('.asr-detail').hidden = section !== 'asr';
   $('.tts-detail').hidden = section !== 'tts';
   renderNav();
@@ -361,6 +666,30 @@ function renderNav(): void {
       '__general',
       t(locale, 'settings.nav.general'),
       activeSection === 'general',
+    ),
+    makeNavItem(
+      '__appearance',
+      t(locale, 'settings.nav.appearance'),
+      activeSection === 'appearance',
+    ),
+    makeNavItem(
+      '__permissions',
+      t(locale, 'settings.nav.permissions'),
+      activeSection === 'permissions',
+    ),
+    makeNavItem(
+      '__memory',
+      t(locale, 'settings.nav.memory'),
+      activeSection === 'memory',
+      memories.length ? String(memories.length) : '',
+      Boolean(settings.config.memory_enabled),
+    ),
+    makeNavItem(
+      '__skills',
+      t(locale, 'settings.nav.skills'),
+      activeSection === 'skills',
+      skillsItems.length ? String(skillsItems.length) : '',
+      skillsItems.some((s) => s.enabled),
     ),
     makeNavItem(
       '__asr',
@@ -497,10 +826,7 @@ function select(provider: Provider, clearMsg = true): void {
   if (clearMsg) say('');
 }
 
-async function loadMicrophones(
-  chosen: string,
-  refresh = false,
-): Promise<void> {
+async function loadMicrophones(chosen: string, refresh = false): Promise<void> {
   const refreshBtn = document.querySelector<HTMLButtonElement>(
     '#refresh_microphones',
   );
@@ -571,6 +897,45 @@ async function load(): Promise<void> {
   setTheme(config.ui_theme || 'auto');
 
   uiLanguage.value = config.ui_language || 'auto';
+  const opacity = Number(config.ui_opacity ?? 1);
+  uiOpacity.value = String(Number.isFinite(opacity) ? opacity : 1);
+  opacityOut.textContent = `${Math.round(Number(uiOpacity.value) * 100)}%`;
+  permissionMode.value =
+    config.permission_mode ?? (config.confirm_all_actions ? 'approve' : 'auto');
+  defaultRiskyWords = loaded.default_risky_words?.length
+    ? [...loaded.default_risky_words]
+    : [...FALLBACK_DEFAULT_RISKY_WORDS];
+  const disabledDefaults = new Set(
+    splitRiskyWords(config.disabled_default_risky_words).map((w) =>
+      w.toLowerCase(),
+    ),
+  );
+  riskyRows = [
+    ...defaultRiskyWords
+      .filter((w) => !disabledDefaults.has(w.trim().toLowerCase()))
+      .map((w) => ({
+        text: w,
+        isDefault: true,
+        defaultOrigin: w,
+        locked: true,
+      })),
+    ...splitRiskyWords(config.risky_words).map((w) => ({
+      text: w,
+      isDefault: false,
+      locked: false,
+    })),
+  ];
+  renderRiskyRows();
+  dndEnabled.checked = Boolean(config.dnd_enabled);
+  dndStart.value = config.dnd_start || '22:00';
+  dndEnd.value = config.dnd_end || '08:00';
+  dndFullscreen.checked = Boolean(config.dnd_fullscreen);
+  memoryEnabled.checked = config.memory_enabled === true;
+  memories = loaded.memories ?? [];
+  renderMemories();
+  skillsItems = loaded.skills ?? [];
+  skillsDirCode.textContent = loaded.skills_dir ?? '';
+  renderSkills();
   asrSource.value = config.asr_source || 'modelscope';
   asrLanguage.value = config.asr_language || 'auto';
   asrCustomRepo.value = config.asr_custom_repo || '';
@@ -582,11 +947,23 @@ async function load(): Promise<void> {
 
   speed.value = String(config.mouse_speed);
   $('#speed_out').textContent = speedLabel(config.mouse_speed);
-  $<HTMLInputElement>('#confirm_all_actions').checked =
-    config.confirm_all_actions;
   $<HTMLInputElement>('#grab_selection').checked = config.grab_selection;
   $<HTMLInputElement>('#wake_word').checked = config.wake_word;
+  $<HTMLInputElement>('#persistent_mode').checked = Boolean(
+    config.persistent_mode,
+  );
+  $<HTMLInputElement>('#persistent_interval').value = String(
+    config.persistent_interval ?? 2.0,
+  );
+  $<HTMLInputElement>('#persistent_max_rounds').value = String(
+    config.persistent_max_rounds ?? 20,
+  );
+  $<HTMLInputElement>('#intent_filter').checked = Boolean(config.intent_filter);
+  $<HTMLInputElement>('#intent_filter_model').value =
+    config.intent_filter_model || '';
+  $<HTMLInputElement>('#ghost_pill').checked = Boolean(config.ghost_pill);
   wakeNamesInput.value = config.wake_names || '';
+  userTitleInput.value = config.user_title || '';
   voiceprintEnabled.checked = Boolean(config.voiceprint_enabled);
   voiceprintThreshold.value = String(config.voiceprint_threshold ?? 0.65);
   if (loaded.voiceprint) voiceprintState = { ...loaded.voiceprint };
@@ -599,6 +976,9 @@ async function load(): Promise<void> {
   );
   renderVoices(loaded.voices, config.speaker_voice);
   updateTtsControls();
+  const sysPromptEl = $<HTMLTextAreaElement>('#system_prompt');
+  sysPromptEl.value = config.system_prompt || '';
+  sysPromptEl.placeholder = loaded.default_system_prompt || '';
   $<HTMLTextAreaElement>('#instructions').value = config.instructions;
   void loadMicrophones(config.microphone ?? '');
   setHotkey(loaded.hotkey);
@@ -823,10 +1203,23 @@ async function save(): Promise<void> {
           }
         : {}),
       mouse_speed: Number(speed.value),
-      confirm_all_actions: $<HTMLInputElement>('#confirm_all_actions').checked,
+      permission_mode: permissionMode.value,
+      confirm_all_actions: permissionMode.value === 'approve',
+      ...serializeRiskyRows(),
       grab_selection: $<HTMLInputElement>('#grab_selection').checked,
       wake_word: $<HTMLInputElement>('#wake_word').checked,
+      persistent_mode: $<HTMLInputElement>('#persistent_mode').checked,
+      persistent_interval: Number(
+        $<HTMLInputElement>('#persistent_interval').value || 2.0,
+      ),
+      persistent_max_rounds: Number(
+        $<HTMLInputElement>('#persistent_max_rounds').value || 20,
+      ),
+      intent_filter: $<HTMLInputElement>('#intent_filter').checked,
+      intent_filter_model: $<HTMLInputElement>('#intent_filter_model').value,
+      ghost_pill: $<HTMLInputElement>('#ghost_pill').checked,
       wake_names: wakeNamesInput.value,
+      user_title: userTitleInput.value,
       voiceprint_enabled: voiceprintEnabled.checked,
       voiceprint_threshold: Number(voiceprintThreshold.value),
       speak_captions: $<HTMLInputElement>('#speak_captions').checked,
@@ -834,11 +1227,18 @@ async function save(): Promise<void> {
       speaker_voice:
         document.querySelector<HTMLInputElement>('input[name="voice"]:checked')
           ?.value ?? settings!.config.speaker_voice,
+      system_prompt: $<HTMLTextAreaElement>('#system_prompt').value,
       instructions: $<HTMLTextAreaElement>('#instructions').value,
       microphone: microphone.value,
       hotkey: hotkey.dataset.value ?? '',
       ui_language: uiLanguage.value,
       ui_theme: uiTheme.value,
+      ui_opacity: Number(uiOpacity.value),
+      dnd_enabled: dndEnabled.checked,
+      dnd_start: dndStart.value,
+      dnd_end: dndEnd.value,
+      dnd_fullscreen: dndFullscreen.checked,
+      memory_enabled: memoryEnabled.checked,
       speech_model: speechModel.value,
       asr_source: asrSource.value,
       asr_language: asrLanguage.value,
@@ -1279,6 +1679,32 @@ nav.addEventListener('click', (event) => {
     showSection('general');
     return;
   }
+  if (id === '__appearance') {
+    showSection('appearance');
+    return;
+  }
+  if (id === '__permissions') {
+    showSection('permissions');
+    return;
+  }
+  if (id === '__memory') {
+    showSection('memory');
+    return;
+  }
+  if (id === '__skills') {
+    showSection('skills');
+    void api
+      .request('skills.reload')
+      .then((res) => {
+        const data = res as { skills?: SkillItem[]; skills_dir?: string };
+        skillsItems = data.skills ?? [];
+        if (data.skills_dir) skillsDirCode.textContent = data.skills_dir;
+        renderSkills();
+        renderNav();
+      })
+      .catch(() => {});
+    return;
+  }
   if (id === '__asr') {
     showSection('asr');
     return;
@@ -1297,6 +1723,9 @@ nav.addEventListener('click', (event) => {
 
 uiLanguage.addEventListener('change', () => applyLanguage(uiLanguage.value));
 uiTheme.addEventListener('change', () => setTheme(uiTheme.value));
+uiOpacity.addEventListener('input', () => {
+  opacityOut.textContent = `${Math.round(Number(uiOpacity.value) * 100)}%`;
+});
 speechModel.addEventListener('change', () => updateAsrControls());
 voiceprintThreshold.addEventListener('input', () => {
   voiceprintThresholdOut.textContent = thresholdLabel(
@@ -1358,6 +1787,78 @@ document.addEventListener('click', (event) => {
     $('#tts_progress').textContent = '';
     updateTtsPreviewUi();
   }
+  if (action === 'risky-add') {
+    riskyRows.push({ text: '', isDefault: false, locked: false });
+    renderRiskyRows(riskyRows.length - 1);
+  }
+  if (action === 'memory-clear') {
+    void api
+      .request('memories.clear')
+      .then(() => {
+        memories = [];
+        renderMemories();
+        renderNav();
+      })
+      .catch((err) => say((err as Error).message, 'error'));
+  }
+  if (action === 'skills-refresh') {
+    void api
+      .request('skills.reload')
+      .then((res) => {
+        const data = res as {
+          skills?: SkillItem[];
+          skills_dir?: string;
+          count?: number;
+        };
+        skillsItems = data.skills ?? [];
+        if (data.skills_dir) skillsDirCode.textContent = data.skills_dir;
+        renderSkills();
+        renderNav();
+        const msg = t(locale, 'settings.skills.refreshed', {
+          n: data.count ?? skillsItems.length,
+        });
+        skillsStatus.textContent = msg;
+        say(msg, 'ok');
+      })
+      .catch((err) => {
+        skillsStatus.textContent = (err as Error).message;
+        say((err as Error).message, 'error');
+      });
+  }
+  if (action === 'skills-copy-prompt') {
+    void api
+      .request('skills.prompt', { locale })
+      .then(async (res) => {
+        const data = res as { prompt: string };
+        await navigator.clipboard.writeText(data.prompt);
+        skillsStatus.textContent = t(locale, 'settings.skills.copied');
+        say(t(locale, 'settings.skills.copied'), 'ok');
+      })
+      .catch((err) => say((err as Error).message, 'error'));
+  }
+  if (action === 'skill-import') {
+    const pathVal = skillImportPath.value.trim();
+    const contentVal = skillImportContent.value.trim();
+    if (!pathVal && !contentVal) return;
+    void api
+      .request('skills.import', { path: pathVal, content: contentVal })
+      .then((res) => {
+        const data = res as { skills?: SkillItem[]; skills_dir?: string };
+        skillsItems = data.skills ?? [];
+        if (data.skills_dir) skillsDirCode.textContent = data.skills_dir;
+        skillImportPath.value = '';
+        skillImportContent.value = '';
+        renderSkills();
+        renderNav();
+        skillsStatus.textContent =
+          locale === 'zh-CN' ? '技能导入成功。' : 'Skill imported.';
+        say(skillsStatus.textContent, 'ok');
+      })
+      .catch((err) => {
+        skillsStatus.textContent = (err as Error).message;
+        say((err as Error).message, 'error');
+      });
+  }
   if (action === 'fetch') void fetchModels();
   if (action === 'test-model') void testModel();
   if (action === 'refresh-microphones')
@@ -1369,6 +1870,13 @@ document.addEventListener('click', (event) => {
   if (action === 'voiceprint-enroll') void startVoiceprintEnroll();
   if (action === 'voiceprint-cancel') void cancelVoiceprintEnroll();
   if (action === 'voiceprint-clear') void clearVoiceprint();
+  if (action === 'system-prompt-load') {
+    $<HTMLTextAreaElement>('#system_prompt').value =
+      settings?.default_system_prompt || '';
+  }
+  if (action === 'system-prompt-reset') {
+    $<HTMLTextAreaElement>('#system_prompt').value = '';
+  }
   if (action === 'forget') {
     api.command('chat.new');
     say(t(locale, 'settings.msg.forgotten'), 'ok');

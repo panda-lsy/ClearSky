@@ -35,7 +35,6 @@ const BAR_WIDTH = 720;
 const PILL = { width: 520, height: 80 };
 const BAR_HEIGHT = { min: 104, max: 600 };
 const MAX_TEXT = 20_000;
-const GEOMETRY_KEYS = ['x', 'y', 'x2', 'y2', 'w', 'h'];
 
 type Page = 'bar' | 'overlay' | 'settings' | 'beacon' | 'history';
 let bar: BrowserWindow | null = null;
@@ -47,6 +46,8 @@ let tray: Tray | null = null;
 let barMode: BarMode = 'idle';
 let uiLanguage = 'auto';
 let uiTheme = 'auto';
+let uiOpacity = 1.0;
+let ghostPill = false;
 let quitting = false; // only Quit, or "Quit OpenSky", ends the app; nothing else closes its windows
 const engine = new Engine(engineCommand());
 const currentLocale = (): Locale => resolveLocale(uiLanguage, app.getLocale());
@@ -174,8 +175,29 @@ function setFloatingBounds(
   win.setResizable(false);
 }
 
+function allDisplaysBounds(): Electron.Rectangle {
+  const displays = screen.getAllDisplays();
+  if (!displays.length) return screen.getPrimaryDisplay().bounds;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const d of displays) {
+    minX = Math.min(minX, d.bounds.x);
+    minY = Math.min(minY, d.bounds.y);
+    maxX = Math.max(maxX, d.bounds.x + d.bounds.width);
+    maxY = Math.max(maxY, d.bounds.y + d.bounds.height);
+  }
+  return {
+    x: Math.round(minX),
+    y: Math.round(minY),
+    width: Math.round(maxX - minX),
+    height: Math.round(maxY - minY),
+  };
+}
+
 function createOverlay(): void {
-  const { bounds } = screen.getPrimaryDisplay();
+  const bounds = allDisplaysBounds();
   overlay = create(
     {
       ...bounds,
@@ -200,20 +222,40 @@ function createOverlay(): void {
   });
 }
 
-const BEACON = { size: 52, top: 4 }; // a small dot, top middle of the screen, always there
+const BEACON = { size: 34, top: 2 }; // compact dot at top middle; outer transparent ring is click-through
 
 let beaconHint = false;
+let beaconAnchor: { centerX: number; topY: number } | null = null;
+let beaconDragStart: { x: number; y: number } | null = null;
+
+function clampBeaconPos(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  const all = allDisplaysBounds();
+  const dotPad = 6;
+  const minX = all.x - dotPad;
+  const maxX = all.x + all.width - width + dotPad;
+  const minY = all.y - dotPad;
+  const maxY = all.y + all.height - height + dotPad;
+  return {
+    x: Math.round(Math.min(Math.max(x, minX), maxX)),
+    y: Math.round(Math.min(Math.max(y, minY), maxY)),
+  };
+}
 
 function placeBeacon(): void {
   const area = screen.getPrimaryDisplay().workArea;
   const width = beaconHint ? 280 : BEACON.size;
-  const height = beaconHint ? 104 : BEACON.size;
-  setFloatingBounds(beacon, {
-    width,
-    height,
-    x: Math.round(area.x + (area.width - width) / 2),
-    y: area.y + BEACON.top,
-  });
+  const height = beaconHint ? 92 : BEACON.size;
+  const rawX = beaconAnchor
+    ? beaconAnchor.centerX - width / 2
+    : area.x + (area.width - width) / 2;
+  const rawY = beaconAnchor ? beaconAnchor.topY : area.y + BEACON.top;
+  const pos = clampBeaconPos(rawX, rawY, width, height);
+  setFloatingBounds(beacon, { width, height, x: pos.x, y: pos.y });
 }
 
 function createBeacon(): void {
@@ -232,6 +274,7 @@ function createBeacon(): void {
     'beacon',
   );
   placeBeacon();
+  beacon.setIgnoreMouseEvents(true, { forward: true });
   beacon.setAlwaysOnTop(true, 'screen-saver');
   // Windows capture exclusion also hides the status dot on remote/virtual displays.
   // This window contains only the status dot and generic readiness hint; keep bar/overlay protected.
@@ -272,7 +315,47 @@ function createBar(): void {
 }
 
 const BAR_LINGER_MS = 12_000; // an idle or finished bar steps aside on its own
+const PILL_DODGE_PAD = 48; // extra margin so clicks near the floating pill never hit it
+const PILL_CLICK_THROUGH_MS = 450;
 let hideTimer: NodeJS.Timeout | undefined;
+let clickThroughTimer: NodeJS.Timeout | undefined;
+let pillDock: 'bottom' | 'top' = 'bottom';
+let pillHeight = PILL.height;
+
+function placeWorkingPill(height: number): void {
+  if (!bar || bar.isDestroyed()) return;
+  const area = screen.getPrimaryDisplay().workArea;
+  const h =
+    height > PILL.height ? Math.round(Math.min(height, 360)) : PILL.height;
+  pillHeight = h;
+  const y = pillDock === 'top' ? area.y + 64 : area.y + area.height - h - 12;
+  setFloatingBounds(bar, {
+    width: PILL.width,
+    height: h,
+    x: Math.round(area.x + (area.width - PILL.width) / 2),
+    y,
+  });
+}
+
+function dodgeBarForPoint(x: number, y: number): void {
+  if (!bar || bar.isDestroyed() || barMode !== 'working' || !bar.isVisible()) {
+    return;
+  }
+  const b = bar.getBounds();
+  const hits =
+    x >= b.x - PILL_DODGE_PAD &&
+    x <= b.x + b.width + PILL_DODGE_PAD &&
+    y >= b.y - PILL_DODGE_PAD &&
+    y <= b.y + b.height + PILL_DODGE_PAD;
+  if (!hits) return;
+  bar.setIgnoreMouseEvents(true);
+  clearTimeout(clickThroughTimer);
+  clickThroughTimer = setTimeout(() => {
+    if (bar && !bar.isDestroyed()) bar.setIgnoreMouseEvents(false);
+  }, PILL_CLICK_THROUGH_MS);
+  pillDock = pillDock === 'bottom' ? 'top' : 'bottom';
+  placeWorkingPill(pillHeight);
+}
 
 // OpenSky is driven by voice, so the bar never takes focus: keys go on reaching the user's app.
 function showBar(label = '', voice = false): void {
@@ -284,25 +367,26 @@ function showBar(label = '', voice = false): void {
 
 function layoutBar(mode: BarMode, height: number): void {
   if (!bar) return;
+  const wasWorking = barMode === 'working';
   barMode = mode;
   clearTimeout(hideTimer);
+  clearTimeout(clickThroughTimer);
   if (mode === 'idle' || mode === 'done')
     hideTimer = setTimeout(() => bar?.hide(), BAR_LINGER_MS);
-  const area = screen.getPrimaryDisplay().workArea;
   if (mode === 'working') {
-    // A small pill at the bottom: the user can stop the task or change it from here.
-    // It never takes focus on its own, so the agent's typing still reaches the user's app.
-    bar.setIgnoreMouseEvents(false);
-    setFloatingBounds(bar, {
-      width: PILL.width,
-      height: PILL.height,
-      x: Math.round(area.x + (area.width - PILL.width) / 2),
-      y: area.y + area.height - PILL.height - 12,
-    });
+    if (!wasWorking) pillDock = 'bottom';
+    // A small pill at the bottom (auto-dodges to top if an action targets it).
+    // In ghost mode it stays semi-transparent and 100% click-through.
+    bar.setIgnoreMouseEvents(ghostPill);
+    bar.setOpacity(ghostPill ? Math.min(uiOpacity, 0.45) : uiOpacity);
+    placeWorkingPill(height);
     if (!bar.isVisible()) bar.showInactive();
     return;
   }
+  pillDock = 'bottom';
+  const area = screen.getPrimaryDisplay().workArea;
   bar.setIgnoreMouseEvents(false);
+  bar.setOpacity(uiOpacity);
   const h = Math.round(
     Math.min(Math.max(height, BAR_HEIGHT.min), BAR_HEIGHT.max),
   );
@@ -368,12 +452,31 @@ function openHistory(): void {
   });
 }
 
+function applyGhostPill(on: boolean): void {
+  ghostPill = Boolean(on);
+  refreshTrayMenu();
+  if (!bar || bar.isDestroyed()) return;
+  if (barMode === 'working') {
+    bar.setIgnoreMouseEvents(ghostPill);
+    bar.setOpacity(ghostPill ? Math.min(uiOpacity, 0.45) : uiOpacity);
+  } else {
+    bar.setIgnoreMouseEvents(false);
+    bar.setOpacity(uiOpacity);
+  }
+}
+
 function popupBeaconMenu(): void {
   const loc = currentLocale();
   const menu = Menu.buildFromTemplate([
     { label: t(loc, 'tray.open'), click: () => showBar() },
     { label: t(loc, 'tray.history'), click: openHistory },
     { label: t(loc, 'tray.settings'), click: openSettings },
+    {
+      label: t(loc, 'tray.ghostPill'),
+      type: 'checkbox',
+      checked: ghostPill,
+      click: (item) => applyGhostPill(item.checked),
+    },
     { type: 'separator' },
     { label: t(loc, 'tray.quit'), click: () => app.quit() },
   ]);
@@ -389,6 +492,12 @@ function refreshTrayMenu(): void {
       { label: t(loc, 'tray.open'), click: () => showBar() },
       { label: t(loc, 'tray.history'), click: openHistory },
       { label: t(loc, 'tray.settings'), click: openSettings },
+      {
+        label: t(loc, 'tray.ghostPill'),
+        type: 'checkbox',
+        checked: ghostPill,
+        click: (item) => applyGhostPill(item.checked),
+      },
       {
         label: t(loc, 'tray.autostart'),
         type: 'checkbox',
@@ -430,6 +539,15 @@ function applyTheme(next: string): void {
   deliver(historyWin, evt);
 }
 
+function applyOpacity(next: unknown): void {
+  const num = Number(next);
+  if (!Number.isFinite(num)) return;
+  uiOpacity = Math.min(1, Math.max(0.4, num));
+  if (bar && !bar.isDestroyed()) bar.setOpacity(uiOpacity);
+  if (beacon && !beacon.isDestroyed())
+    beacon.setOpacity(Math.max(0.5, uiOpacity));
+}
+
 function createTray(): void {
   const image = nativeImage
     .createFromPath(asset('tray.png'))
@@ -441,29 +559,64 @@ function createTray(): void {
 
 // -- engine events --------------------------------------------------------------
 
-/** The macOS engine already reports screen points; scale physical pixels on other platforms. */
+function convertGeometryToDip(
+  obj: Record<string, unknown>,
+): Record<string, unknown> {
+  const out = { ...obj };
+  let scale = screen.getPrimaryDisplay().scaleFactor;
+  if (typeof out.x === 'number' && typeof out.y === 'number') {
+    const pt = screen.screenToDipPoint({
+      x: Math.round(out.x),
+      y: Math.round(out.y),
+    });
+    out.x = pt.x;
+    out.y = pt.y;
+    scale = screen.getDisplayNearestPoint(pt).scaleFactor || scale;
+  } else {
+    if (typeof out.x === 'number') out.x = out.x / scale;
+    if (typeof out.y === 'number') out.y = out.y / scale;
+  }
+  if (typeof out.x2 === 'number' && typeof out.y2 === 'number') {
+    const pt2 = screen.screenToDipPoint({
+      x: Math.round(out.x2),
+      y: Math.round(out.y2),
+    });
+    out.x2 = pt2.x;
+    out.y2 = pt2.y;
+  } else {
+    if (typeof out.x2 === 'number') out.x2 = out.x2 / scale;
+    if (typeof out.y2 === 'number') out.y2 = out.y2 / scale;
+  }
+  if (typeof out.w === 'number') out.w = out.w / scale;
+  if (typeof out.h === 'number') out.h = out.h / scale;
+  return out;
+}
+
+/** The macOS engine already reports screen points; map physical pixels across mixed-DPI displays on other platforms. */
 function toDip(event: EngineEvent): EngineEvent {
   if (process.platform === 'darwin') return event;
-  const scale = screen.getPrimaryDisplay().scaleFactor;
-  const args = { ...(event.args as Record<string, unknown>) };
-  for (const key of GEOMETRY_KEYS)
-    if (typeof args[key] === 'number')
-      args[key] = (args[key] as number) / scale;
+  const args = convertGeometryToDip(
+    (event.args as Record<string, unknown>) ?? {},
+  );
   if (args.geom && typeof args.geom === 'object') {
-    const geom = { ...(args.geom as Record<string, unknown>) };
-    for (const key of GEOMETRY_KEYS)
-      if (typeof geom[key] === 'number')
-        geom[key] = (geom[key] as number) / scale;
-    args.geom = geom;
+    args.geom = convertGeometryToDip(args.geom as Record<string, unknown>);
   }
   return { ...event, args };
 }
 
 function route(event: EngineEvent): void {
   switch (event.type) {
-    case 'overlay':
-      deliver(overlay, toDip(event));
+    case 'overlay': {
+      const dip = toDip(event);
+      if (dip.op === 'pulse' || dip.op === 'point') {
+        const args = dip.args as Record<string, unknown> | undefined;
+        if (typeof args?.x === 'number' && typeof args?.y === 'number') {
+          dodgeBarForPoint(args.x, args.y);
+        }
+      }
+      deliver(overlay, dip);
       return;
+    }
     case 'summon':
       showBar(String(event.label ?? ''), Boolean(event.voice));
       return;
@@ -484,6 +637,7 @@ function route(event: EngineEvent): void {
     case 'ready':
       if (typeof event.ui_language === 'string') applyLocale(event.ui_language);
       if (typeof event.ui_theme === 'string') applyTheme(event.ui_theme);
+      if (event.ui_opacity !== undefined) applyOpacity(event.ui_opacity);
       if (!event.ready) openSettings();
       return;
     case 'locale.changed':
@@ -491,6 +645,18 @@ function route(event: EngineEvent): void {
       return;
     case 'theme.changed':
       applyTheme(String(event.ui_theme ?? 'auto'));
+      return;
+    case 'appearance.changed':
+      applyOpacity(event.ui_opacity);
+      deliver(bar, event);
+      deliver(settings, event);
+      return;
+    case 'ghost.changed':
+      applyGhostPill(Boolean(event.ghost_pill));
+      return;
+    case 'permission.changed':
+      deliver(bar, event);
+      deliver(settings, event);
       return;
     case 'asr.readiness':
       deliver(beacon, event);
@@ -525,7 +691,7 @@ function payload(value: unknown): Payload {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new Error('payload must be an object');
   const entries = Object.entries(value);
-  if (entries.length > 25) throw new Error('payload has too many fields');
+  if (entries.length > 50) throw new Error('payload has too many fields');
   for (const [, v] of entries) {
     const ok =
       v === null ||
@@ -552,6 +718,12 @@ function listen(): void {
   });
   ipcMain.on(CHANNELS.command, (event, type: unknown, body: unknown) => {
     if (!fromApp(event) || !includes(ENGINE_COMMANDS, type)) return;
+    if (
+      type === 'task.confirm' &&
+      (event.sender !== bar?.webContents ||
+        event.senderFrame !== event.sender.mainFrame)
+    )
+      return;
     try {
       engine.send(type, payload(body));
     } catch (error) {
@@ -567,14 +739,56 @@ function listen(): void {
     )
       layoutBar(mode, height);
   });
-  ipcMain.on(CHANNELS.ui, (event, action: unknown) => {
+  ipcMain.on(CHANNELS.ui, (event, action: unknown, body?: unknown) => {
     if (!fromApp(event) || !includes(UI_ACTIONS, action)) return;
     if (
-      (action === 'beacon:hint-show' || action === 'beacon:hint-hide') &&
-      event.sender === beacon?.webContents
+      event.sender === beacon?.webContents &&
+      beacon &&
+      !beacon.isDestroyed()
     ) {
-      beaconHint = action === 'beacon:hint-show';
-      placeBeacon();
+      if (action === 'beacon:hit-enter') {
+        beacon.setIgnoreMouseEvents(false);
+        return;
+      }
+      if (action === 'beacon:hit-leave') {
+        beacon.setIgnoreMouseEvents(true, { forward: true });
+        return;
+      }
+      if (action === 'beacon:drag-start') {
+        const b = beacon.getBounds();
+        beaconDragStart = { x: b.x, y: b.y };
+        return;
+      }
+      if (action === 'beacon:drag-move' && beaconDragStart) {
+        const data = body as Record<string, unknown> | undefined;
+        const dx =
+          typeof data?.dx === 'number' && Number.isFinite(data.dx)
+            ? data.dx
+            : 0;
+        const dy =
+          typeof data?.dy === 'number' && Number.isFinite(data.dy)
+            ? data.dy
+            : 0;
+        const b = beacon.getBounds();
+        const pos = clampBeaconPos(
+          beaconDragStart.x + dx,
+          beaconDragStart.y + dy,
+          b.width,
+          b.height,
+        );
+        beacon.setPosition(pos.x, pos.y);
+        beaconAnchor = { centerX: pos.x + b.width / 2, topY: pos.y };
+        return;
+      }
+      if (action === 'beacon:drag-end') {
+        beaconDragStart = null;
+        return;
+      }
+      if (action === 'beacon:hint-show' || action === 'beacon:hint-hide') {
+        beaconHint = action === 'beacon:hint-show';
+        placeBeacon();
+        return;
+      }
     }
     if (action === 'bar:show') showBar();
     if (action === 'bar:hide') bar?.hide();

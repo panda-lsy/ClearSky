@@ -27,7 +27,7 @@
         --tone: var(--muted);
         all: unset;
         position: absolute;
-        inset: 15px 0 auto;
+        inset: 6px 0 auto;
         margin: auto;
         width: 22px;
         height: 22px;
@@ -37,16 +37,20 @@
           0 0 0 2px var(--halo),
           0 2px 8px oklch(20% 0.04 250 / 0.35);
         opacity: 0.85;
-        cursor: pointer;
+        cursor: grab;
+        touch-action: none;
         transition:
           transform 80ms linear,
           opacity 160ms ease-out,
           background-color 160ms ease-out;
         transform: scale(calc(1 + var(--level) * 3));
       }
+      .beacon[data-dragging='true'] {
+        cursor: grabbing;
+      }
       .voice-hint {
         display: block;
-        margin: 48px auto 0;
+        margin: 36px auto 0;
         max-width: 264px;
         padding: 7px 10px;
         border: 0;

@@ -13,6 +13,7 @@ import type {
   HistoryAction,
   HistoryTurn,
 } from '../shared/ipc';
+import { renderMarkdown } from '../shared/markdown';
 import { applyTheme } from '../shared/theme';
 
 const api = window.opensky;
@@ -167,7 +168,29 @@ function renderTurn(turn: HistoryTurn): HTMLElement {
           actionKindLabel(action.kind),
         ),
       );
-      li.append(el('span', 'action-text', action.text));
+      const body = el('div', 'action-body');
+      const line = el('div', 'action-line');
+      line.append(el('span', 'action-text', action.text));
+      if (action.ts || typeof action.elapsed_ms === 'number') {
+        const parts: string[] = [];
+        if (action.ts) parts.push(action.ts);
+        if (typeof action.elapsed_ms === 'number') {
+          parts.push(`+${(action.elapsed_ms / 1000).toFixed(1)}s`);
+        }
+        line.append(el('span', 'action-time', parts.join(' · ')));
+      }
+      body.append(line);
+      if (action.thumb) {
+        const img = el('img', 'action-thumb') as HTMLImageElement;
+        img.src = action.thumb;
+        img.alt = action.text;
+        img.loading = 'lazy';
+        img.addEventListener('click', () => {
+          img.classList.toggle('is-zoomed');
+        });
+        body.append(img);
+      }
+      li.append(body);
       list.append(li);
     });
     details.append(list);
@@ -177,7 +200,9 @@ function renderTurn(turn: HistoryTurn): HTMLElement {
   }
 
   if (turn.answer) {
-    card.append(el('p', 'turn-answer', turn.answer));
+    const answerBox = el('div', 'turn-answer md-body');
+    renderMarkdown(answerBox, turn.answer);
+    card.append(answerBox);
   }
 
   return card;

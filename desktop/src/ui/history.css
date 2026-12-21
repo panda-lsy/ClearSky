@@ -405,12 +405,47 @@ body {
   color: var(--ink);
 }
 
+.action-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.action-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .action-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   color: var(--ink-2);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.action-time {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.action-thumb {
+  width: 148px;
+  max-width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  cursor: zoom-in;
+  transition: width 160ms var(--ease-out);
+}
+
+.action-thumb.is-zoomed {
+  width: 100%;
+  cursor: zoom-out;
 }
 
 .action-empty {
@@ -423,8 +458,75 @@ body {
   font-size: 14.5px;
   line-height: 1.65;
   color: var(--ink);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.md-body > :first-child {
+  margin-top: 0;
+}
+
+.md-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md-body p {
+  margin: 0 0 8px;
+}
+
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  margin: 10px 0 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.md-body li {
+  margin: 2px 0;
+}
+
+.md-body code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--well);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+
+.md-body pre {
+  margin: 6px 0 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--well);
+  overflow-x: auto;
+}
+
+.md-body pre code {
+  padding: 0;
+  background: none;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.md-body blockquote {
+  margin: 6px 0 8px;
+  padding: 2px 10px;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+}
+
+.md-body a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* Model context cards */

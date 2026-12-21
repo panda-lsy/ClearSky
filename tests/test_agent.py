@@ -460,6 +460,32 @@ def test_pressing_a_send_button_waits_for_review_even_unflagged(executor):
     assert executor.calls == [("press", "Inbox")]
 
 
+def test_auto_continues_when_output_hits_token_limit(executor):
+    first = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Part one. ", tool_calls=None),
+                    finish_reason="length",
+                )
+            ]
+        )
+    ]
+    second = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Part two.", tool_calls=None),
+                    finish_reason="stop",
+                )
+            ]
+        )
+    ]
+    client = StreamingClient(executor, first, second)
+    agent, _ = make_agent(client, executor)
+    assert agent.run("write a long reply") == "Part one. Part two."
+
+
 def test_stop_interrupts_blocking_stream_immediately(executor):
     import threading
     import time
@@ -497,3 +523,83 @@ def test_stop_interrupts_blocking_stream_immediately(executor):
     assert not t.is_alive()
     assert time.monotonic() - started < 1.0
     assert result["answer"] == "Stopped."
+
+
+def test_agent_pause_resume_and_force_stop(executor):
+    import threading
+    import time
+
+    step1_done = threading.Event()
+    resume_ready = threading.Event()
+    result = {}
+
+    agent2, _ = make_agent(FakeClient([]), executor)
+
+    class TwoStepClient:
+        def __init__(self):
+            self.calls = 0
+
+        def create(self, **_):
+            self.calls += 1
+            if self.calls == 1:
+                agent2.pause()
+                step1_done.set()
+                return reply(calls=[tool_call("1", "click", json.dumps({"x": 10, "y": 10}))])
+            resume_ready.set()
+            return reply("Resumed and finished.")
+
+    c2 = TwoStepClient()
+    agent2.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=c2.create)))
+    t = threading.Thread(target=lambda: result.update(answer=agent2.run("do two steps")), daemon=True)
+    t.start()
+    assert step1_done.wait(2)
+    time.sleep(0.15)
+    assert agent2.paused is True
+    assert not resume_ready.is_set()
+    agent2.resume()
+    t.join(timeout=2)
+    assert not t.is_alive()
+    assert result["answer"] == "Resumed and finished."
+
+    # Force stop wakes up a paused agent immediately
+    paused_hit = threading.Event()
+    result2 = {}
+    agent3, _ = make_agent(FakeClient([]), executor)
+
+    def create_and_pause(**_):
+        agent3.pause()
+        paused_hit.set()
+        return reply(calls=[tool_call("1", "click", json.dumps({"x": 10, "y": 10}))])
+
+    agent3.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_and_pause)))
+    t2 = threading.Thread(target=lambda: result2.update(answer=agent3.run("force stop while paused")), daemon=True)
+    t2.start()
+    assert paused_hit.wait(2)
+    time.sleep(0.1)
+    agent3.stop()
+    t2.join(timeout=2)
+    assert not t2.is_alive()
+    assert result2["answer"] == "Stopped."
+
+
+def test_disabled_default_risky_words_unlock():
+    from opensky import safety
+
+    assert safety.needs_review(
+        "type_text",
+        {"text": "shutdown /r"},
+        permission_mode="full",
+    ) is True
+    assert safety.needs_review(
+        "type_text",
+        {"text": "shutdown /r"},
+        permission_mode="full",
+        disabled_default_risky_words=("shutdown",),
+    ) is False
+    # Other default risky words remain active
+    assert safety.needs_review(
+        "type_text",
+        {"text": "rm -rf /tmp"},
+        permission_mode="full",
+        disabled_default_risky_words=("shutdown",),
+    ) is True

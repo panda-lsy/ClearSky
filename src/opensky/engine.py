@@ -20,13 +20,14 @@ import re
 import sys
 import threading
 import time
+from uuid import uuid4
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlparse
 from typing import Any, Callable
 
-from opensky import __version__, asr, secrets, voiceprint
+from opensky import __version__, asr, memory, safety, secrets, skills, voiceprint
 from opensky.bridges import BACKENDS
 from opensky.config import PRESETS, Config, load_config, save_config
 from opensky.logs import private
@@ -96,8 +97,9 @@ def _speed(value, default: float) -> float:
 
 
 MAX_INSTRUCTIONS = 4000
+MAX_SYSTEM_PROMPT = 12000
 PROVIDER_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")  # also a keychain account name and a Settings label
-MIC_STALL_SECONDS = 3.0  # an open microphone sends sound 20 times a second; this long without any, it is gone
+MIC_STALL_SECONDS = 2.0  # an open microphone sends sound 20 times a second; this long without any, it is gone
 AWAKE_SECONDS = 10  # after "Sky" alone, or the shortcut, the next sentence needs no wake word
 WAKE = re.compile(
     r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+|(?:嘿|嗨|你好|喂)[\s,，、]*)?"
@@ -205,6 +207,37 @@ def _ui_theme(value, current: str) -> str:
     return raw if raw in UI_THEMES else "auto"
 
 
+def _ui_opacity(value, default: float) -> float:
+    try:
+        return round(min(max(float(value), 0.40), 1.00), 2)
+    except (TypeError, ValueError):
+        return default
+
+
+_TIME_HHMM = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def _hhmm(value, default: str) -> str:
+    raw = str(value or "").strip()
+    return raw if _TIME_HHMM.fullmatch(raw) else default
+
+
+def _risky_words(value) -> str:
+    return ", ".join(safety.parse_risky_words(str(value or "")))
+
+
+def in_quiet_hours(start: str, end: str, now_dt: datetime | None = None) -> bool:
+    if not _TIME_HHMM.fullmatch(start or "") or not _TIME_HHMM.fullmatch(end or ""):
+        return False
+    if start == end:
+        return False
+    dt = now_dt or datetime.now()
+    cur = f"{dt.hour:02d}:{dt.minute:02d}"
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end
+
+
 def _speech_model(value, current: str) -> str:
     mid = asr.normalize_model_id(str(value or current or "").strip())
     if mid not in asr.CATALOG:
@@ -219,11 +252,38 @@ def _instructions(value) -> str:
     return text
 
 
+def _system_prompt(value) -> str:
+    text = str(value or "").strip()
+    if len(text) > MAX_SYSTEM_PROMPT:
+        raise ValueError(f"system prompt is limited to {MAX_SYSTEM_PROMPT} characters")
+    return text
+
+
+def _persistent_interval_val(value, fallback: float = 2.0) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return round(min(max(v, 0.5), 60.0), 1)
+
+
+def _persistent_max_rounds_val(value, fallback: int = 20) -> int:
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return min(max(v, 1), 200)
+
+
 SETTABLE = (
-    "provider", "model", "base_url", "mouse_speed", "confirm_all_actions", "grab_selection", "wake_word",
-    "wake_names", "voiceprint_enabled", "voiceprint_threshold",
-    "instructions", "microphone", "speak_captions", "speaker_voice", "edge_tts_consent",
-    "ui_language", "ui_theme", "speech_model", "asr_source", "asr_language", "asr_custom_repo", "auto_download_asr",
+    "provider", "model", "base_url", "mouse_speed", "confirm_all_actions", "permission_mode", "risky_words",
+    "disabled_default_risky_words",
+    "grab_selection", "wake_word", "wake_names", "user_title", "persistent_mode", "persistent_interval", "persistent_max_rounds",
+    "intent_filter", "intent_filter_model", "ghost_pill", "voiceprint_enabled", "voiceprint_threshold",
+    "system_prompt", "instructions", "microphone", "speak_captions", "speaker_voice", "edge_tts_consent",
+    "ui_language", "ui_theme", "ui_opacity", "dnd_enabled", "dnd_start", "dnd_end", "dnd_fullscreen",
+    "memory_enabled",
+    "speech_model", "asr_source", "asr_language", "asr_custom_repo", "auto_download_asr",
 )
 
 
@@ -277,9 +337,13 @@ class Engine:
     speaker: Any = None  # speech.Speaker, or None when the speak extra is not installed
     captions: list[str] = field(default_factory=list)  # spoken so far in this task
     transcribe: Callable[[bytes], str] | None = None
+    intent_classifier: Callable[[str], bool] | None = None
     recording: bool = False
     awake_until: float = 0.0  # until then a sentence needs no wake word
     wake_capture: bool = False
+    _conversation_awake: bool = False  # True after a conversation starts until chat.new / quit
+    session_persistent_mode: bool | None = None
+    _persistent_interval: float | None = None
     _capture_revision: int = 0
     asking: bool = False  # a review is waiting for Allow or Deny
     muted: bool = False  # the user turned the microphone off: keep it off
@@ -291,6 +355,7 @@ class Engine:
     _listen_lock: threading.Lock = field(default_factory=threading.Lock)  # listen/stop never overlap
     _confirm: threading.Event = field(default_factory=threading.Event)
     _confirm_ok: bool = False
+    _desktop_review_id: str = ""
     _asr_lock: threading.Lock = field(default_factory=threading.Lock)
     _asr_cancel: threading.Event | None = None
     _asr_downloading: str | None = None
@@ -303,6 +368,10 @@ class Engine:
     _active_turn: dict[str, Any] | None = None
     _history_seq: int = 0
     _history_lock: threading.Lock = field(default_factory=threading.Lock)
+    session_permission_mode: str | None = None
+    _saved_messages: list[dict[str, Any]] | None = None
+    _manual_until: float = 0.0
+    is_fullscreen: Callable[[], bool] = lambda: False
 
     # -- protocol --------------------------------------------------------------
 
@@ -333,10 +402,32 @@ class Engine:
         cleaned = str(text or "").strip()
         if not cleaned:
             return
+        now_ts = datetime.now().strftime("%H:%M:%S")
+        elapsed_ms: int | None = None
+        started_mono = getattr(self, "_turn_started_mono", 0.0)
+        if started_mono > 0:
+            elapsed_ms = max(0, round((time.monotonic() - started_mono) * 1000))
+        thumb: str | None = None
+        if kind == "tool" and self.agent is not None:
+            shot = getattr(getattr(self.agent, "toolbox", None), "last", None)
+            img = getattr(shot, "image", None)
+            if img is not None:
+                try:
+                    from opensky.screen import data_url_for_image
+                    thumb = data_url_for_image(img, max_width=320, quality=68)
+                except Exception:
+                    thumb = None
         with self._history_lock:
             if self._active_turn is None:
                 return
-            self._active_turn["actions"].append({"kind": kind, "text": cleaned})
+            entry: dict[str, Any] = {"kind": kind, "text": cleaned, "ts": now_ts}
+            if elapsed_ms is not None:
+                entry["elapsed_ms"] = elapsed_ms
+            if thumb is not None:
+                existing_thumbs = sum(1 for a in self._active_turn["actions"] if a.get("thumb"))
+                if existing_thumbs < 12:
+                    entry["thumb"] = thumb
+            self._active_turn["actions"].append(entry)
         self.emit({"type": "history.updated"})
 
     def on_agent_event(self, kind: str, text: str) -> None:
@@ -351,6 +442,49 @@ class Engine:
 
     # -- commands ----------------------------------------------------------------
 
+    def effective_permission_mode(self) -> str:
+        return safety.normalize_permission_mode(
+            self.session_permission_mode or self.cfg.permission_mode,
+            confirm_all=self.cfg.confirm_all_actions,
+        )
+
+    def set_permission_mode(self, msg: dict) -> dict:
+        raw = str(msg.get("mode") or "").strip().lower()
+        if raw not in safety.PERMISSION_MODES:
+            raise ValueError(f"unknown permission mode {raw!r}")
+        self.session_permission_mode = raw
+        if self.agent is not None:
+            self.agent.permission_mode = raw
+            self.agent.confirm_all = raw == "approve"
+        self.emit({"type": "permission.changed", "permission_mode": raw})
+        return {"permission_mode": raw}
+
+    def effective_persistent_mode(self) -> bool:
+        if self.session_persistent_mode is not None:
+            return self.session_persistent_mode
+        return bool(getattr(self.cfg, "persistent_mode", False))
+
+    def set_persistent_mode(self, msg: dict) -> dict:
+        enabled = bool(msg.get("enabled", msg.get("on", False)))
+        self.session_persistent_mode = enabled
+        self._sync_agent_context()
+        self.emit({"type": "persistent.changed", "persistent_mode": enabled})
+        return {"persistent_mode": enabled}
+
+    def is_dnd_active(self, now_dt: datetime | None = None) -> bool:
+        if self.cfg.dnd_enabled and in_quiet_hours(self.cfg.dnd_start, self.cfg.dnd_end, now_dt):
+            return True
+        if self.cfg.dnd_fullscreen:
+            try:
+                if self.is_fullscreen():
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def mark_manual(self, seconds: float = 45.0) -> None:
+        self._manual_until = max(self._manual_until, time.monotonic() + seconds)
+
     def hello(self, _msg: dict) -> dict:
         return {
             "version": __version__,
@@ -361,6 +495,11 @@ class Engine:
             "listening": self.recording,
             "ui_language": self.cfg.ui_language,
             "ui_theme": self.cfg.ui_theme,
+            "ui_opacity": self.cfg.ui_opacity,
+            "permission_mode": self.effective_permission_mode(),
+            "persistent_mode": self.effective_persistent_mode(),
+            "ghost_pill": bool(self.cfg.ghost_pill),
+            "dnd_active": self.is_dnd_active(),
             "wake_names": self.cfg.wake_names,
         }
 
@@ -370,6 +509,10 @@ class Engine:
                   *(edge_speech.VOICES if edge_speech.available() else ())) if self.speaker is not None else ()
         return {
             "config": {k: getattr(self.cfg, k) for k in SETTABLE},
+            "default_risky_words": list(safety.DEFAULT_RISKY_WORDS),
+            "memories": memory.list_memories(),
+            "skills": skills.list_skills(),
+            "skills_dir": str(skills.skills_dir()),
             "hotkey": self.cfg.hotkey,
             "providers": providers(self.cfg),
             "can_speak": bool(voices),
@@ -378,6 +521,7 @@ class Engine:
             "edge_tts_ready": edge_speech.available(),
             "asr_models": asr.list_models(self.cfg, self._asr_downloading),
             "voiceprint": {**voiceprint.status(), "enrolling": self._enrolling_voiceprint},
+            "default_system_prompt": self.default_system_prompt(),
             "ready": is_ready(self.cfg),
         }
 
@@ -391,22 +535,41 @@ class Engine:
         old_microphone = cfg.microphone
         old_ui_language = cfg.ui_language
         old_ui_theme = cfg.ui_theme
+        old_ui_opacity = cfg.ui_opacity
+        old_permission_mode = cfg.permission_mode
         old_wake_names = cfg.wake_names
+        old_ghost_pill = cfg.ghost_pill
         old_asr_key = (cfg.speech_model, cfg.asr_language, cfg.asr_custom_repo)
+        if "permission_mode" in msg:
+            perm_mode = safety.normalize_permission_mode(msg.get("permission_mode"), confirm_all=False)
+            confirm_all = perm_mode == "approve"
+        elif "confirm_all_actions" in msg:
+            confirm_all = bool(msg.get("confirm_all_actions"))
+            perm_mode = "approve" if confirm_all else (cfg.permission_mode if cfg.permission_mode != "approve" else "auto")
+        else:
+            perm_mode = safety.normalize_permission_mode(cfg.permission_mode, confirm_all=cfg.confirm_all_actions)
+            confirm_all = perm_mode == "approve"
         changes = {  # every field is checked before any of them changes
             "provider": provider,
             "hotkey": _hotkey(msg["hotkey"]) if msg.get("hotkey") else cfg.hotkey,
             "model": (msg.get("model") or "").strip() or None if "provider" in msg else cfg.model,
             "base_url": _base_url(msg.get("base_url")) if "provider" in msg else cfg.base_url,
             "mouse_speed": _speed(msg.get("mouse_speed", cfg.mouse_speed), cfg.mouse_speed),
-            "confirm_all_actions": bool(msg.get("confirm_all_actions", cfg.confirm_all_actions)),
+            "confirm_all_actions": confirm_all,
+            "permission_mode": perm_mode,
+            "risky_words": _risky_words(msg.get("risky_words", cfg.risky_words)),
+            "disabled_default_risky_words": _risky_words(
+                msg.get("disabled_default_risky_words", cfg.disabled_default_risky_words)
+            ),
             "grab_selection": bool(msg.get("grab_selection", cfg.grab_selection)),
             "wake_word": bool(msg.get("wake_word", cfg.wake_word)),
             "wake_names": _wake_names(msg.get("wake_names", cfg.wake_names)),
+            "user_title": str(msg.get("user_title", cfg.user_title) or "").strip()[:40],
             "voiceprint_enabled": bool(msg.get("voiceprint_enabled", cfg.voiceprint_enabled)),
             "voiceprint_threshold": _voiceprint_threshold(
                 msg.get("voiceprint_threshold", cfg.voiceprint_threshold), cfg.voiceprint_threshold
             ),
+            "system_prompt": _system_prompt(msg.get("system_prompt", cfg.system_prompt)),
             "instructions": _instructions(msg.get("instructions", cfg.instructions)),
             "microphone": str(msg.get("microphone", cfg.microphone) or "").strip(),
             "speak_captions": bool(msg.get("speak_captions", cfg.speak_captions)),
@@ -414,6 +577,18 @@ class Engine:
             "speaker_voice": _voice(msg.get("speaker_voice", cfg.speaker_voice), cfg.speaker_voice),
             "ui_language": _ui_language(msg.get("ui_language", cfg.ui_language), cfg.ui_language),
             "ui_theme": _ui_theme(msg.get("ui_theme", cfg.ui_theme), cfg.ui_theme),
+            "ui_opacity": _ui_opacity(msg.get("ui_opacity", cfg.ui_opacity), cfg.ui_opacity),
+            "dnd_enabled": bool(msg.get("dnd_enabled", cfg.dnd_enabled)),
+            "dnd_start": _hhmm(msg.get("dnd_start", cfg.dnd_start), cfg.dnd_start),
+            "dnd_end": _hhmm(msg.get("dnd_end", cfg.dnd_end), cfg.dnd_end),
+            "dnd_fullscreen": bool(msg.get("dnd_fullscreen", cfg.dnd_fullscreen)),
+            "memory_enabled": bool(msg.get("memory_enabled", cfg.memory_enabled)),
+            "persistent_mode": bool(msg.get("persistent_mode", cfg.persistent_mode)),
+            "persistent_interval": _persistent_interval_val(msg.get("persistent_interval", cfg.persistent_interval), cfg.persistent_interval),
+            "persistent_max_rounds": _persistent_max_rounds_val(msg.get("persistent_max_rounds", cfg.persistent_max_rounds), cfg.persistent_max_rounds),
+            "intent_filter": bool(msg.get("intent_filter", cfg.intent_filter)),
+            "intent_filter_model": str(msg.get("intent_filter_model", cfg.intent_filter_model) or "").strip()[:120],
+            "ghost_pill": bool(msg.get("ghost_pill", cfg.ghost_pill)),
             "speech_model": _speech_model(msg.get("speech_model", cfg.speech_model), cfg.speech_model),
             "asr_source": asr.normalize_source(msg.get("asr_source", cfg.asr_source)),
             "asr_language": asr.normalize_language(msg.get("asr_language", cfg.asr_language)),
@@ -425,6 +600,12 @@ class Engine:
             raise RuntimeError(f"Could not save the key for {provider!r} to your credential store")
         for name, value in changes.items():
             setattr(cfg, name, value)
+        if cfg.permission_mode != old_permission_mode:
+            self.session_permission_mode = cfg.permission_mode
+            self.emit({"type": "permission.changed", "permission_mode": cfg.permission_mode})
+        if "persistent_mode" in msg:
+            self.session_persistent_mode = cfg.persistent_mode
+            self.emit({"type": "persistent.changed", "persistent_mode": cfg.persistent_mode})
         if self.speaker is not None:
             self.speaker.voice = cfg.speaker_voice
             if not cfg.speak_captions:
@@ -435,8 +616,13 @@ class Engine:
             self.emit({"type": "locale.changed", "ui_language": cfg.ui_language})
         if cfg.ui_theme != old_ui_theme:
             self.emit({"type": "theme.changed", "ui_theme": cfg.ui_theme})
+        if cfg.ui_opacity != old_ui_opacity:
+            self.emit({"type": "appearance.changed", "ui_opacity": cfg.ui_opacity})
+        if cfg.ghost_pill != old_ghost_pill:
+            self.emit({"type": "ghost.changed", "ghost_pill": cfg.ghost_pill})
         if cfg.wake_names != old_wake_names:
             self.emit({"type": "wake.changed", "wake_names": cfg.wake_names})
+        self._sync_agent_context()
         if (cfg.speech_model, cfg.asr_language, cfg.asr_custom_repo) != old_asr_key and self.recorder is not None:
             self.reload_transcriber()
             if self.transcribe is not None and not self.recording and not self.muted:
@@ -453,6 +639,8 @@ class Engine:
                 self.recorder.refresh()
             self.listen()
         old, self.agent = self.agent, None  # rebuilt with the new provider
+        if old is not None and isinstance(getattr(old, "messages", None), list) and len(old.messages) > 1:
+            self._saved_messages = list(old.messages)  # preserve active conversation until New Chat
         if not self.running:  # a running task keeps its client until it finishes
             if old is not None:
                 getattr(old.client, "close", lambda: None)()
@@ -534,10 +722,12 @@ class Engine:
         text = str(msg.get("text", "")).strip()
         if not text:
             return
+        self.mark_manual()
         self.hush()
         if self.running:  # said or typed mid-task: it steers the task under way
             self.agent.steer(text)
             self._record_action("steer", text)
+            self.emit({"type": "steer", "text": text})
             self.emit({"type": "status", "text": "Got it"})
             return
         answer = self.quick(text)
@@ -567,6 +757,7 @@ class Engine:
         self.emit({"type": "working", "on": True})
         context = {k: v for k, v in self.context.items() if k in ("window", "selection")}
         self.context.pop("selection", None)  # only send the selection once
+        self._turn_started_mono = time.monotonic()
         with self._history_lock:
             self._history_seq += 1
             turn: dict[str, Any] = {
@@ -590,7 +781,54 @@ class Engine:
         answer = ""
         log.info("task: %s", private(text))
         try:
-            answer = self.agent.run(text, context)
+            self._sync_agent_context()
+            next_prompt = text
+            rounds = 0
+            while True:
+                rounds += 1
+                max_rounds = _persistent_max_rounds_val(getattr(self.cfg, "persistent_max_rounds", 20))
+                interval = (
+                    self._persistent_interval
+                    if self._persistent_interval is not None
+                    else _persistent_interval_val(getattr(self.cfg, "persistent_interval", 2.0))
+                )
+                raw_answer = self.agent.run(next_prompt, context)
+                stopped_now = agent is not None and agent.stop_event.is_set()
+                wants_continue = bool(re.search(r"\[CONTINUE\]", raw_answer, re.I))
+                answer = re.sub(r"\s*\[CONTINUE\]\s*", " ", raw_answer, flags=re.I).strip() or "Done."
+                if wants_continue and self.effective_persistent_mode() and not stopped_now and rounds >= max_rounds:
+                    self.emit({"type": "persistent.tick", "round": rounds, "max_rounds": max_rounds, "capped": True})
+                    break
+                keep_going = (
+                    self.effective_persistent_mode()
+                    and not stopped_now
+                    and rounds < max_rounds
+                    and wants_continue
+                )
+                if not keep_going:
+                    break
+                self.emit({"type": "say", "text": answer})
+                if self.speaks:
+                    if not self._speaker_supports_on_line():
+                        self.emit({"type": "overlay", "op": "say", "args": {"text": answer}})
+                    self.speak(answer)
+                else:
+                    self.emit({"type": "overlay", "op": "say", "args": {"text": answer}})
+                self.emit({"type": "persistent.tick", "round": rounds, "max_rounds": max_rounds, "interval": interval})
+                self.emit({"type": "status", "text": f"Persistent mode: round {rounds}/{max_rounds}…"})
+                if interval > 0 and agent is not None:
+                    if agent.stop_event.wait(interval):
+                        break
+                if agent is not None and getattr(agent, "paused", False):
+                    agent._check_pause()
+                if (agent is not None and agent.stop_event.is_set()) or not self.effective_persistent_mode():
+                    break
+                self._sync_agent_context()
+                next_prompt = (
+                    "Continue the ongoing task from the current screen state. "
+                    "Give a concise progress update and end with [CONTINUE] if the task is still ongoing, "
+                    "or omit [CONTINUE] once the task is completely finished."
+                )
         except Exception as e:
             log.exception("task failed")
             answer, failed = f"Something went wrong: {e}", True
@@ -608,13 +846,31 @@ class Engine:
                 if self._active_turn is target:
                     self._active_turn = None
             self.running = False
+            self.emit({"type": "paused", "on": False})
+            if getattr(self, "_pending_new_chat", False):
+                self._pending_new_chat = False
+                self._conversation_awake = False
+                self._saved_messages = None
+                with self._history_lock:
+                    self.history.clear()
+                    self._active_turn = None
+                if self.agent is not None:
+                    self.agent.reset()
+                    self.prewarm()
+            if not failed and self.cfg.memory_enabled:
+                try:
+                    if memory.maybe_remember(text, answer) is not None:
+                        self.emit({"type": "memories.updated"})
+                except Exception:
+                    log.warning("could not save automatic memory", exc_info=True)
             self.emit({"type": "history.updated"})
             self.emit({"type": "working", "on": False})
             self.emit({"type": "finished", "answer": answer})
         if self.speaks and not failed and not self.running and not agent.stop_event.is_set():
             last = closing_caption(answer, self.captions, multilingual=multilingual_voice(self.cfg.speaker_voice))
             if last:
-                self.emit({"type": "overlay", "op": "say", "args": {"text": last}})
+                if not self._speaker_supports_on_line():
+                    self.emit({"type": "overlay", "op": "say", "args": {"text": last}})
                 self.speak(last)
 
     @property
@@ -622,11 +878,28 @@ class Engine:
         return (self.speaker is not None and self.cfg.speak_captions
                 and (not self.cfg.speaker_voice.startswith(edge_speech.PREFIX) or self.cfg.edge_tts_consent))
 
+    def _speaker_supports_on_line(self) -> bool:
+        if self.speaker is None:
+            return False
+        import inspect
+        try:
+            return "on_line" in inspect.signature(self.speaker.say).parameters
+        except (TypeError, ValueError):
+            return False
+
     def speak(self, caption: str) -> None:
         stopped = self.agent is not None and self.agent.stop_event.is_set()
         if self.speaks and not stopped:
+            if time.monotonic() > self._manual_until and self.is_dnd_active():
+                return
             self.captions.append(caption)
-            self.speaker.say(caption)
+            if self._speaker_supports_on_line():
+                self.speaker.say(
+                    caption,
+                    on_line=lambda line: self.emit({"type": "overlay", "op": "say", "args": {"text": line}}),
+                )
+            else:
+                self.speaker.say(caption)
 
     def tts_models(self, _msg: dict) -> list[dict]:
         active = self._tts_job[0] if self._tts_job else None
@@ -728,6 +1001,25 @@ class Engine:
         if self.speaker is not None:
             self.speaker.hush()
 
+    def pause_task(self, _msg: dict) -> None:
+        if not self.running or self.agent is None:
+            return
+        pause_fn = getattr(self.agent, "pause", None)
+        if pause_fn is not None:
+            pause_fn()
+        self.hush()
+        self.emit({"type": "paused", "on": True})
+        self.emit({"type": "status", "text": "Paused"})
+
+    def resume_task(self, _msg: dict) -> None:
+        if not self.running or self.agent is None:
+            return
+        resume_fn = getattr(self.agent, "resume", None)
+        if resume_fn is not None:
+            resume_fn()
+        self.emit({"type": "paused", "on": False})
+        self.emit({"type": "status", "text": "Continuing…"})
+
     def stop(self, msg: dict) -> None:
         if not self.running:
             return
@@ -736,14 +1028,20 @@ class Engine:
         self.hush()
         self._confirm_ok = False
         self._confirm.set()
+        self.emit({"type": "paused", "on": False})
         self.emit({"type": "status", "text": msg.get("why") or "Stopped"})
 
     def confirm_answer(self, msg: dict) -> None:
-        self._confirm_ok = bool(msg.get("ok"))
+        if not self.asking:
+            return
+        if self._desktop_review_id and msg.get("review_id") != self._desktop_review_id:
+            return
+        self._confirm_ok = msg.get("ok") is True
         self._confirm.set()
 
     def voice_start(self, _msg: dict) -> None:
         """The mic button or the shortcut: listen, and take the next sentence as meant for OpenSky."""
+        self.mark_manual()
         self.hush()
         self.wake()
         self.listen()
@@ -843,12 +1141,18 @@ class Engine:
             return
         if self.transcribe is None:
             return
+        stalled = False
         if self.recording:
-            if now - self.recorder.heard_at < MIC_STALL_SECONDS:
+            stream_ok = getattr(self.recorder, "stream_active", True)
+            if stream_ok and now - self.recorder.heard_at < MIC_STALL_SECONDS:
                 return
-            log.warning("no sound from the microphone for %.0f s; opening it again", now - self.recorder.heard_at)
+            log.warning("microphone stream inactive/stalled (%.1f s); reconnecting", now - self.recorder.heard_at)
+            stalled = True
             self._end_listening()
-        self.recorder.refresh()  # find microphones plugged in since
+        try:
+            self.recorder.refresh(force=stalled)
+        except TypeError:
+            self.recorder.refresh()
         self.listen()
 
     def voice_stop(self, msg: dict) -> None:
@@ -905,6 +1209,34 @@ class Engine:
     def quit_pattern(self) -> re.Pattern[str]:
         return build_quit_pattern(parse_wake_names(self.cfg.wake_names))
 
+    def _is_addressed_to_me(self, text: str) -> bool:
+        """Experimental gate: return True if *text* is directed at ClearSky, False if side-chat."""
+        if self.intent_classifier is not None:
+            try:
+                return bool(self.intent_classifier(text))
+            except Exception:
+                log.exception("custom intent_classifier failed; failing open")
+                return True
+        recent: list[tuple[str, str]] = []
+        with self._history_lock:
+            for turn in self.history[-2:]:
+                if turn.prompt:
+                    recent.append(("user", turn.prompt))
+                if turn.answer:
+                    recent.append(("assistant", turn.answer))
+        names = ["ClearSky", "OpenSky", "小天"] + parse_wake_names(self.cfg.wake_names)
+        try:
+            return llm.classify_addressed_to_assistant(
+                self.cfg,
+                text,
+                assistant_names=names,
+                recent_turns=recent,
+                running=self.running,
+            )
+        except Exception:
+            log.warning("intent_filter classification failed; failing open", exc_info=True)
+            return True
+
     def _hear(self, wav: bytes, listening: bool = False, early: Future | None = None) -> None:
         revision = self._capture_revision
         if self._enrolling_voiceprint:
@@ -939,6 +1271,8 @@ class Engine:
             self.quit()
             return
         if self.asking:  # a review is open: yes or no answers it, anything else waits for the next turn
+            if self._desktop_review_id:
+                return  # high-impact tools require the decision for the currently visible card
             answer = YES.match(text) or NO.match(text)
             if answer is None:
                 self.run_task({"text": text})
@@ -948,32 +1282,66 @@ class Engine:
                 self.run_task({"text": rest})
             self.confirm_answer({"ok": bool(YES.match(text))})
             return
-        if not self.running and self.cfg.wake_word and time.monotonic() > self.awake_until:
-            match = self.wake_pattern().match(text)
-            if match is None:  # not said to OpenSky
-                return
-            text = match.group(1).strip()
-            if not text:  # stay on the existing stream; no second recorder or hotkey is needed
-                self.wake()
-                self.wake_capture = True
+        now_mono = time.monotonic()
+        if not self.running and now_mono > self._manual_until and self.is_dnd_active():
+            return  # Do Not Disturb / fullscreen app active: do not interrupt unless manually summoned
+        explicit_wake = False
+        if not self.running and self.cfg.wake_word and now_mono > self.awake_until:
+            if not self._conversation_awake:
+                match = self.wake_pattern().match(text)
+                if match is None:  # not said to OpenSky
+                    return
+                explicit_wake = True
+                text = match.group(1).strip()
+                if not text:  # stay on the existing stream; no second recorder or hotkey is needed
+                    self.wake()
+                    self.wake_capture = True
+                    self.emit({"type": "summon", "label": "", "voice": True})
+                    return
                 self.emit({"type": "summon", "label": "", "voice": True})
+            else:
+                # Conversation already started via wake word: no need to repeat it, but strip if spoken.
+                match = self.wake_pattern().match(text)
+                if match is not None:
+                    explicit_wake = True
+                    if match.group(1).strip():
+                        text = match.group(1).strip()
+        elif self.wake_pattern().match(text) is not None:
+            explicit_wake = True
+        if (
+            self.cfg.intent_filter
+            and listening
+            and not explicit_wake
+            and not self.wake_capture
+            and now_mono > self._manual_until
+            and now_mono > self.awake_until
+        ):
+            if not self._is_addressed_to_me(text):
+                log.info("intent_filter ignored side-chat: %s", private(text))
+                self.emit({"type": "intent.ignored", "text": text})
                 return
-            self.emit({"type": "summon", "label": "", "voice": True})
         self.cancel_wake_capture({})
+        self._conversation_awake = True
         self.emit({"type": "transcript", "text": text})
         self.run_task({"text": text})  # a new task, or a change to the running one
 
     def quit(self) -> None:
         """The user said to close OpenSky: stop work, close the microphone, and tell the app to quit."""
+        self._conversation_awake = False
         self.stop({"why": "Closing"})
         self.hush()
         self.muted = True
         self._end_listening()
         self.emit({"type": "quit"})
 
-    def new_chat(self, _msg: dict) -> None:
+    def new_chat(self, msg: dict) -> None:
         if self.running:
+            if msg.get("force"):
+                self._pending_new_chat = True
+                self.stop({"why": "New chat"})
             return
+        self._conversation_awake = False
+        self._saved_messages = None
         with self._history_lock:
             self.history.clear()
             self._active_turn = None
@@ -1061,12 +1429,14 @@ class Engine:
         """Blocks the agent until the user presses Allow or Deny."""
         self._confirm.clear()
         self._confirm_ok = False
+        self._desktop_review_id = uuid4().hex if safety.requires_desktop_review(description.partition("(")[0]) else ""
         self.asking = True
-        self.emit({"type": "confirm", "text": description})
+        self.emit({"type": "confirm", "text": description, "review_id": self._desktop_review_id})
         try:
             self._confirm.wait(CONFIRM_TIMEOUT)
         finally:
             self.asking = False
+            self._desktop_review_id = ""
         return self._confirm_ok and not (self.agent and self.agent.stop_event.is_set())
 
 
@@ -1207,6 +1577,110 @@ class Engine:
         deleted = voiceprint.clear_profile()
         return {"deleted": deleted, **voiceprint.status(), "enrolling": False}
 
+    # -- memory & skills management --------------------------------------------
+
+    def list_memories(self, _msg: dict) -> list[dict]:
+        return memory.list_memories()
+
+    def delete_memory(self, msg: dict) -> dict:
+        mid = str(msg.get("memory_id") or (msg.get("id") if isinstance(msg.get("id"), str) else ""))
+        deleted = memory.delete_memory(mid)
+        return {"deleted": deleted, "memories": memory.list_memories()}
+
+    def clear_memories(self, _msg: dict) -> dict:
+        count = memory.clear_memories()
+        return {"cleared": count, "memories": []}
+
+    def _build_extra_context(self) -> str:
+        extra_parts: list[str] = []
+        title = str(getattr(self.cfg, "user_title", "") or "").strip()
+        if title:
+            extra_parts.append(
+                f'User preference: address the user as "{title}" naturally when replying or speaking.'
+            )
+        if self.effective_persistent_mode():
+            extra_parts.append(
+                "Persistent mode is ON: if the user's task is ongoing or continuous "
+                "(such as monitoring, waiting for a process/build/download, or multi-stage execution), "
+                "report your brief progress and end your reply with the exact marker [CONTINUE] so you automatically "
+                "continue checking/working. Omit [CONTINUE] only when the task is completely done or needs user input."
+            )
+        if self.cfg.memory_enabled:
+            mem_block = memory.format_for_prompt()
+            if mem_block:
+                extra_parts.append(mem_block)
+        skill_block = skills.format_for_prompt()
+        if skill_block:
+            extra_parts.append(skill_block)
+        return "\n\n".join(extra_parts)
+
+    def assistant_name(self) -> str:
+        names = parse_wake_names(self.cfg.wake_names)
+        return names[0] if names else "ClearSky"
+
+    def default_system_prompt(self) -> str:
+        from opensky.agent import default_system_prompt
+        return default_system_prompt(self.assistant_name())
+
+    def _sync_agent_context(self) -> None:
+        if self.agent is not None and hasattr(self.agent, "update_extra_context"):
+            self.agent.update_extra_context(
+                self._build_extra_context(),
+                assistant_name=self.assistant_name(),
+                system_prompt=self.cfg.system_prompt,
+                instructions=self.cfg.instructions,
+            )
+
+    def list_skills(self, _msg: dict) -> dict:
+        return {"skills": skills.list_skills(), "skills_dir": str(skills.skills_dir())}
+
+    def reload_skills(self, _msg: dict) -> dict:
+        items = skills.list_skills()
+        self._sync_agent_context()
+        payload = {"skills": items, "skills_dir": str(skills.skills_dir()), "count": len(items)}
+        self.emit({"type": "skills.updated", **payload})
+        return payload
+
+    def import_skill(self, msg: dict) -> dict:
+        item = skills.import_skill(
+            source_path=str(msg.get("path", "")),
+            content=str(msg.get("content", "")),
+            name=str(msg.get("name", "")),
+        )
+        self._sync_agent_context()
+        items = skills.list_skills()
+        self.emit({"type": "skills.updated", "skills": items, "skills_dir": str(skills.skills_dir()), "count": len(items)})
+        return {"skill": item, "skills": items, "skills_dir": str(skills.skills_dir())}
+
+    def toggle_skill(self, msg: dict) -> dict:
+        sid = str(msg.get("skill_id") or (msg.get("id") if isinstance(msg.get("id"), str) else ""))
+        item = skills.toggle_skill(sid, bool(msg.get("enabled", True)))
+        self._sync_agent_context()
+        items = skills.list_skills()
+        self.emit({"type": "skills.updated", "skills": items, "skills_dir": str(skills.skills_dir()), "count": len(items)})
+        return {"skill": item, "skills": items}
+
+    def delete_skill(self, msg: dict) -> dict:
+        sid = str(msg.get("skill_id") or (msg.get("id") if isinstance(msg.get("id"), str) else ""))
+        deleted = skills.delete_skill(sid)
+        self._sync_agent_context()
+        items = skills.list_skills()
+        self.emit({"type": "skills.updated", "skills": items, "skills_dir": str(skills.skills_dir()), "count": len(items)})
+        return {"deleted": deleted, "skills": items}
+
+    def skills_prompt(self, msg: dict) -> dict:
+        loc = str(msg.get("locale") or self.cfg.ui_language or "zh-CN")
+        return {"prompt": skills.agent_import_prompt(loc), "skills_dir": str(skills.skills_dir())}
+
+    def _rebuild_agent_if_idle(self) -> None:
+        old, self.agent = self.agent, None
+        if old is not None and isinstance(getattr(old, "messages", None), list) and len(old.messages) > 1:
+            self._saved_messages = list(old.messages)
+        if not self.running:
+            if old is not None:
+                getattr(old.client, "close", lambda: None)()
+            self.prewarm()
+
 
 COMMANDS: dict[str, Callable[[Engine, dict], Any]] = {
     "hello": Engine.hello,
@@ -1223,9 +1697,22 @@ COMMANDS: dict[str, Callable[[Engine, dict], Any]] = {
     "voiceprint.enroll": Engine.voiceprint_enroll,
     "voiceprint.cancel": Engine.voiceprint_cancel,
     "voiceprint.clear": Engine.voiceprint_clear,
+    "memories.list": Engine.list_memories,
+    "memories.delete": Engine.delete_memory,
+    "memories.clear": Engine.clear_memories,
+    "skills.list": Engine.list_skills,
+    "skills.reload": Engine.reload_skills,
+    "skills.import": Engine.import_skill,
+    "skills.toggle": Engine.toggle_skill,
+    "skills.delete": Engine.delete_skill,
+    "skills.prompt": Engine.skills_prompt,
     "task.run": Engine.run_task,
+    "task.pause": Engine.pause_task,
+    "task.resume": Engine.resume_task,
     "task.stop": Engine.stop,
     "task.confirm": Engine.confirm_answer,
+    "permission.set": Engine.set_permission_mode,
+    "persistent.set": Engine.set_persistent_mode,
     "chat.new": Engine.new_chat,
     "chat.history": Engine.get_history,
     "voice.start": Engine.voice_start,
@@ -1247,8 +1734,10 @@ def _wire_voice(engine: Engine) -> None:
     if not voice.available():
         return
     engine.recorder = voice.Recorder(engine.cfg.microphone)
+    engine.recorder.quiet_seconds = voice.SENTENCE_QUIET_SECONDS
     if engine.speaker is not None:
         engine.recorder.deaf = lambda: engine.speaker.speaking
+        engine.recorder.on_barge_in = engine.speaker.mute_to_captions
     if not engine.reload_transcriber() and engine.cfg.auto_download_asr:
         engine.download_asr_model({"model": engine.cfg.speech_model})
 
@@ -1263,9 +1752,15 @@ def _quietly(fn: Callable[[], Any]) -> None:
 class JsonOverlay:
     """The overlay as the agent sees it; every call becomes an event for the shell to draw."""
 
-    def __init__(self, emit: Emit, on_say: Callable[[str], None] = lambda text: None) -> None:
+    def __init__(
+        self,
+        emit: Emit,
+        on_say: Callable[[str], None] = lambda text: None,
+        speaks_line_sync: Callable[[], bool] = lambda: False,
+    ) -> None:
         self.emit = emit
         self.on_say = on_say
+        self.speaks_line_sync = speaks_line_sync
 
     def _send(self, op: str, **args) -> None:
         self.emit({"type": "overlay", "op": op, "args": args})
@@ -1277,6 +1772,9 @@ class JsonOverlay:
         self._send("annotate", shape=shape, geom=geom, text=text, color=color)
 
     def say(self, text):
+        if self.speaks_line_sync():
+            self.on_say(text)
+            return
         self._send("say", text=text)
         self.on_say(text)
 
@@ -1324,8 +1822,16 @@ def serve() -> int:
     emit = _stdout_emitter()
     cfg = load_config()
     executor = Executor(cfg.mouse_speed)
-    toolbox = ToolBox(executor, capture=lambda: capture(cfg.screenshot_max_width, cfg.grid and not toolbox.relative),
-                      overlay=JsonOverlay(emit, on_say=lambda text: engine.speak(text)), reader=make_reader())
+    toolbox = ToolBox(
+        executor,
+        capture=lambda: capture(cfg.screenshot_max_width, cfg.grid and not toolbox.relative),
+        overlay=JsonOverlay(
+            emit,
+            on_say=lambda text: engine.speak(text),
+            speaks_line_sync=lambda: engine.speaks and engine._speaker_supports_on_line(),
+        ),
+        reader=make_reader(),
+    )
 
     def make_agent(engine: Engine) -> Agent:
         _, model, _ = engine.cfg.resolve()
@@ -1340,22 +1846,32 @@ def serve() -> int:
                 ctx.focus_handle(handle)  # after a Deny too: the agent's next keys must not land in the bar
             return ok
 
-        agent = Agent(make_client(engine.cfg), model, toolbox, max_steps=engine.cfg.max_steps,
-                      keep_screenshots=engine.cfg.keep_screenshots, settle_seconds=engine.cfg.settle_seconds,
-                      confirm=confirm, confirm_all=engine.cfg.confirm_all_actions, on_event=engine.on_agent_event,
-                      instructions=engine.cfg.instructions)
-        if previous is not None:  # same conversation, current system prompt
-            agent.messages = [agent.messages[0], *previous.messages[1:]]
+        perm_mode = engine.effective_permission_mode()
+        agent = Agent(
+            make_client(engine.cfg), model, toolbox, max_steps=engine.cfg.max_steps,
+            keep_screenshots=engine.cfg.keep_screenshots, settle_seconds=engine.cfg.settle_seconds,
+            confirm=confirm, confirm_all=perm_mode == "approve",
+            permission_mode=perm_mode, risky_words=engine.cfg.risky_words,
+            disabled_default_risky_words=engine.cfg.disabled_default_risky_words,
+            on_event=engine.on_agent_event,
+            assistant_name=engine.assistant_name(),
+            system_prompt=engine.cfg.system_prompt,
+            instructions=engine.cfg.instructions,
+            extra_context=engine._build_extra_context(),
+        )
+        prior_msgs = previous.messages if previous is not None else engine._saved_messages
+        if prior_msgs and len(prior_msgs) > 1:  # same conversation, current system prompt
+            agent.messages = [agent.messages[0], *prior_msgs[1:]]
         return agent
 
-    engine = Engine(cfg, emit, make_agent)
+    engine = Engine(cfg, emit, make_agent, is_fullscreen=ctx.is_fullscreen_app)
     recall = commands.Recall()
 
     def quick(text: str) -> str | None:
         """Open an app, or run an everyday command, at once and without the model."""
         from opensky.apps import quick_open
 
-        if engine.cfg.confirm_all_actions:
+        if engine.effective_permission_mode() == "approve":
             return None
         hit = quick_open(text)
         if hit is not None:
@@ -1389,7 +1905,11 @@ def serve() -> int:
         except Exception:
             log.warning("could not read the controls on screen", exc_info=True)
             return None
-        if el is None or safety.risky_control(elements.describe(el)):  # the model decides, and asks first
+        perm = engine.effective_permission_mode()
+        custom_words = safety.parse_risky_words(engine.cfg.risky_words)
+        if el is None:
+            return None
+        if perm != "unrestricted" and safety.risky_control(elements.describe(el), custom_words):
             return None
         emit({"type": "tool", "text": f"press {elements.describe(el)}"})
         x, y = el.center
@@ -1470,7 +1990,7 @@ def serve() -> int:
 
     def watch_microphone() -> None:
         while True:
-            time.sleep(2)
+            time.sleep(1)
             engine.check_microphone(time.monotonic())
 
     threading.Thread(target=lambda: _quietly(start_voice), name="voice-startup", daemon=True).start()

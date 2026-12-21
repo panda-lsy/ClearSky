@@ -55,6 +55,54 @@ def changed_share(a: Image.Image, b: Image.Image) -> float:
     return diff.point(lambda v: 255 if v > VISIBLE else 0).histogram()[255] / (a.width * a.height)
 
 
+def changed_bbox(before: Image.Image, after: Image.Image) -> tuple[int, int, int, int] | None:
+    """Return the bounding box (x1, y1, x2, y2) in *after*'s pixel space where visible change occurred.
+
+    Returns None when the two frames are visually identical.
+    """
+    if before.size != after.size:
+        return (0, 0, after.width, after.height)
+    diff = ImageChops.difference(before.convert("L"), after.convert("L"))
+    mask = diff.point(lambda v: 255 if v > VISIBLE else 0)
+    return mask.getbbox()
+
+
+def crop_changed_region(
+    before: Image.Image,
+    after: Image.Image,
+    *,
+    margin: int = 24,
+    min_size: int = 32,
+    max_area_ratio: float = 0.55,
+) -> tuple[Image.Image, tuple[int, int, int, int]] | None:
+    """Return a zoomed crop of the localized screen change, or None if unchanged/full-screen."""
+    box = changed_bbox(before, after)
+    if box is None:
+        return None
+    x1, y1, x2, y2 = box
+    if (x2 - x1) < min_size and (y2 - y1) < min_size:
+        return None
+    area_ratio = ((x2 - x1) * (y2 - y1)) / max(1, after.width * after.height)
+    if area_ratio > max_area_ratio:
+        return None
+    cx1 = max(0, x1 - margin)
+    cy1 = max(0, y1 - margin)
+    cx2 = min(after.width, x2 + margin)
+    cy2 = min(after.height, y2 + margin)
+    return after.crop((cx1, cy1, cx2, cy2)), (cx1, cy1, cx2, cy2)
+
+
+def data_url_for_image(image: Image.Image, *, max_width: int = 480, quality: int = 75) -> str:
+    """Encode any PIL image as a compact JPEG data URL."""
+    img = image.convert("RGB")
+    if max_width > 0 and img.width > max_width:
+        scale = img.width / max_width
+        img = img.resize((max_width, max(1, round(img.height / scale))), Image.BILINEAR)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 def enable_dpi_awareness() -> None:
     """Make Windows report physical pixels everywhere (capture, mouse, overlay)."""
     if sys.platform != "win32":
@@ -91,13 +139,37 @@ def draw_grid(image: Image.Image, step: int = 100) -> Image.Image:
     return img
 
 
-def capture(max_width: int = 1280, grid: bool = True) -> Screenshot:
+def list_monitors() -> list[dict[str, int | bool]]:
+    """Return available display bounds from mss (index 0 = all monitors combined, 1 = primary)."""
+    import mss
+
+    factory = getattr(mss, "MSS", None) or mss.mss
+    with factory() as sct:
+        return [
+            {
+                "index": idx,
+                "left": int(m["left"]),
+                "top": int(m["top"]),
+                "width": int(m["width"]),
+                "height": int(m["height"]),
+                "primary": idx == 1,
+            }
+            for idx, m in enumerate(sct.monitors)
+        ]
+
+
+def capture(max_width: int = 1280, grid: bool = True, monitor: int = 1) -> Screenshot:
     import mss
 
     factory = getattr(mss, "MSS", None) or mss.mss  # mss >= 10 renamed the class
     with factory() as sct:
         # monitors[0] is the union of all screens; [1] is the primary one.
-        mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+        if monitor == 0:
+            mon = sct.monitors[0]
+        elif 1 <= monitor < len(sct.monitors):
+            mon = sct.monitors[monitor]
+        else:
+            mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
         raw = sct.grab(mon)
     image = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
     shot = fit(image, max_width, mon["left"], mon["top"])

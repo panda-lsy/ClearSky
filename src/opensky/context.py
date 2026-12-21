@@ -49,6 +49,62 @@ def focus_handle(handle: int | None) -> None:
     ctypes.windll.user32.SetForegroundWindow(handle)
 
 
+def is_fullscreen_app() -> bool:
+    """True when another application is running fullscreen (game, video, presentation) on Windows."""
+    if sys.platform != "win32" or opensky_in_front():
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        # 1. Windows shell notification state catches Direct3D fullscreen & presentation mode.
+        state = ctypes.c_int(0)
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0:
+            # QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4
+            if state.value in (2, 3, 4):
+                return True
+
+        # 2. Check if the foreground window covers its entire monitor (borderless fullscreen / browser video).
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        cls_buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls_buf, 64)
+        if cls_buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            return False
+        win_rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(win_rect)):
+            return False
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        if not monitor:
+            return False
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return False
+        m = info.rcMonitor
+        return (
+            win_rect.left <= m.left
+            and win_rect.top <= m.top
+            and win_rect.right >= m.right
+            and win_rect.bottom >= m.bottom
+            and (win_rect.right - win_rect.left) >= (m.right - m.left)
+            and (win_rect.bottom - win_rect.top) >= (m.bottom - m.top)
+        )
+    except Exception:
+        return False
+
+
 def grab_selection() -> str | None:
     """Copy the current selection without losing the user's clipboard."""
     try:

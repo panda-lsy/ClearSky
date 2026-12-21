@@ -63,19 +63,36 @@ class Config:
 
     mouse_speed: float = 0.15  # seconds per cursor move; 0 = instant
     confirm_all_actions: bool = False
+    permission_mode: str = "auto"  # "approve", "auto", "full", or "unrestricted"
+    risky_words: str = ""  # comma/newline-separated custom risky words
+    disabled_default_risky_words: str = ""  # comma/newline-separated built-in risky words unlocked & removed
     mouse_interrupt: bool = True
     grab_selection: bool = True
     wake_word: bool = False  # True: with no task running, act only on sentences that start with a wake name
     wake_names: str = ""  # comma-separated custom wake names / assistant aliases (e.g. "小天, 贾维斯")
+    user_title: str = ""  # how ClearSky addresses the user (e.g. "先生", "老板", "船长")
     voiceprint_enabled: bool = False  # True: verify speaker against local ~/.opensky/voiceprint.json
     voiceprint_threshold: float = 0.65  # cosine similarity threshold (0.40..0.90)
     microphone: str = ""  # input device name; empty means the system default microphone
+    system_prompt: str = ""  # optional custom system prompt overriding the built-in default
     instructions: str = ""  # the user's own rules, added to every task
     edge_tts_consent: bool = False  # Explicit permission to send captions to the online Edge service
     speak_captions: bool = False  # say on-screen captions out loud, when the speak extra is installed
     speaker_voice: str = "alba"  # a Pocket TTS voice; Settings lists them
     ui_language: str = "auto"  # interface language: "auto", "zh-CN", or "en-US"
     ui_theme: str = "auto"  # color theme: "auto", "light", or "dark"
+    ui_opacity: float = 1.0  # floating bar opacity (0.40..1.00)
+    dnd_enabled: bool = False  # enable quiet-hours Do Not Disturb
+    dnd_start: str = "22:00"  # HH:MM start of quiet hours
+    dnd_end: str = "08:00"  # HH:MM end of quiet hours
+    dnd_fullscreen: bool = False  # suppress proactive interruptions when a fullscreen app is active
+    memory_enabled: bool = False  # opt in to storing and reusing preferences across sessions
+    persistent_mode: bool = False  # True: ongoing tasks auto-continue after reporting progress until finished/stopped
+    persistent_interval: float = 2.0  # seconds between auto-continue rounds in persistent mode
+    persistent_max_rounds: int = 20  # safety cap on consecutive auto-continue rounds
+    intent_filter: bool = False  # Experimental: classify whether passive speech is a command to ClearSky or side-chat with others
+    intent_filter_model: str = ""  # optional lightweight model id for faster intent classification
+    ghost_pill: bool = False  # True: working floating pill is semi-transparent and click-through
 
     stt_model: str = "whisper-1"
     speech_model: str = "sensevoice-small-int8"  # local ASR model id, "whisper", "parakeet", "custom", or "cloud"
@@ -159,6 +176,8 @@ def load_config(path: Path | None = None) -> Config:
     data: dict = {}
     if path.exists():
         data = json.loads(path.read_text(encoding="utf-8"))
+    if "permission_mode" not in data and data.get("confirm_all_actions") is True:
+        data["permission_mode"] = "approve"
     known = {f.name for f in fields(Config)}
     cfg = Config(**{k: v for k, v in data.items() if k in known})
     for env, attr in _ENV_OVERRIDES.items():

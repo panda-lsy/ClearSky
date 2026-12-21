@@ -22,15 +22,18 @@ SPEECH_LEVEL = 0.02  # RMS of a chunk, 0..1: never call anything quieter speech
 QUIET_LEVEL = 0.012
 SPEECH_OVER_NOISE = 2.5  # speech is this many times louder than the room
 QUIET_OVER_NOISE = 1.6  # and quiet is anything this close to the room's own noise
-QUIET_SECONDS = 0.7  # this much quiet after speech ends the sentence
-EARLY_SECONDS = 0.25  # this much quiet is a pause: start transcribing in case the sentence is over
+QUIET_SECONDS = 0.85  # default quiet after speech ends a sentence
+SENTENCE_QUIET_SECONDS = 1.35  # patient end-of-sentence pause so natural mid-sentence breaths are not cut off
+EARLY_SECONDS = 0.3  # this much quiet is a pause: start transcribing in case the sentence is over
+BARGE_IN_LEVEL = 0.055  # sustained level above echo to interrupt TTS and start listening
+BARGE_IN_FRAMES = 3  # ~150 ms of sustained speech to avoid triggering on clicks
 MAX_SECONDS = 20.0
 LOCAL_MODEL = "base.en"  # tiny.en heard "Open Chrome" as "Open Curl"; base.en got it, measured
 
 
 # Held while ClearSky talks. Restarting the sound system under an open stream crashes the process.
 PLAYING = threading.Lock()
-REFRESH_COOLDOWN = 15.0  # avoid hammering slow Windows PortAudio drivers on reconnect
+REFRESH_COOLDOWN = 4.0  # recover promptly after Bluetooth headset disconnect/reconnect
 _last_init_error: str | None = None
 
 
@@ -72,7 +75,8 @@ class SilenceDetector:
     so a fan or traffic does not keep a sentence open until the time limit.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, quiet_seconds: float = QUIET_SECONDS) -> None:
+        self.quiet_seconds = quiet_seconds
         self.noise: float | None = None
         self.heard = False
         self.paused = False
@@ -92,7 +96,7 @@ class SilenceDetector:
             return "resume" if resumed else None
         if self.heard and level < quiet:
             self.quiet_since = self.quiet_since if self.quiet_since is not None else now
-            if now - self.quiet_since >= QUIET_SECONDS:
+            if now - self.quiet_since >= self.quiet_seconds:
                 self.heard, self.paused, self.quiet_since = False, False, None  # ready for the next sentence
                 return "done"
             if not self.paused and now - self.quiet_since >= EARLY_SECONDS:
@@ -250,10 +254,22 @@ class Recorder:
         self.version = 0  # goes up whenever the speaker goes on after a pause
         self.heard_at = 0.0  # when sound last came in from the microphone
         self.deaf: Callable[[], bool] = lambda: False  # true while ClearSky itself is talking
+        self.on_barge_in: Callable[[], None] | None = None  # called when user speaks over TTS
+        self.quiet_seconds: float = QUIET_SECONDS
 
     @property
     def recording(self) -> bool:
         return self._stream is not None
+
+    @property
+    def stream_active(self) -> bool:
+        stream = self._stream
+        if stream is None:
+            return False
+        try:
+            return bool(getattr(stream, "active", True))
+        except Exception:
+            return False
 
     def start(self, on_level: Callable[[float], None] | None = None, on_done: Callable[[], None] | None = None,
               continuous: bool = False, on_pause: Callable[[bytes, int], None] | None = None) -> None:
@@ -302,9 +318,11 @@ class Recorder:
         return input_devices(compact=True)
 
     def _arm(self, on_level, on_done, continuous, on_pause, now: float) -> None:
-        self._detector = SilenceDetector()
+        self._detector = SilenceDetector(self.quiet_seconds)
         self._on_level, self._on_done, self._on_pause = on_level, on_done, on_pause
         self._continuous, self._started, self._fired = continuous, now, False
+        self._barge_chunks: list = []
+        self._barge_frames = 0
         self.heard_at = now
 
     def _chunk(self, indata, now: float) -> None:
@@ -312,16 +330,35 @@ class Recorder:
         import numpy as np
 
         self.heard_at = now
-        if self.deaf():  # it must not take its own voice for the user's
+        level = float(np.sqrt(np.mean((indata.astype(np.float32) / 32768.0) ** 2)))
+        if self.deaf():  # normally ignore ClearSky's own voice, unless user barges in
+            barge_threshold = max(BARGE_IN_LEVEL, (self._detector.noise or QUIET_LEVEL) * 3.5)
+            if self.on_barge_in is not None and level >= barge_threshold:
+                self._barge_chunks.append(indata.copy())
+                self._barge_frames += 1
+                if self._barge_frames >= BARGE_IN_FRAMES:
+                    self.on_barge_in()
+                    with self._lock:
+                        self._chunks = list(self._barge_chunks)
+                    self._barge_chunks = []
+                    self._barge_frames = 0
+                    self._started = now
+                    if self._on_level is not None:
+                        self._on_level(level)
+                    self._detector.feed(level, now)
+                return
+            self._barge_chunks = []
+            self._barge_frames = 0
             with self._lock:
                 self._chunks = []
             self._detector.forget()
             self.version += 1
             self._started = now
             return
+        self._barge_chunks = []
+        self._barge_frames = 0
         with self._lock:
             self._chunks.append(indata.copy())
-        level = float(np.sqrt(np.mean((indata.astype(np.float32) / 32768.0) ** 2)))
         if self._on_level is not None:
             self._on_level(level)
         event = self._detector.feed(level, now)

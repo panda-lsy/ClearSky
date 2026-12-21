@@ -142,6 +142,24 @@ SCHEMAS: list[dict] = [
             "color": {"type": "string", "description": "text CSS color"},
         },
     ),
+    _fn(
+        "run_command",
+        "Run a short shell command directly (PowerShell on Windows, sh elsewhere) for file, Git, script or data tasks instead of clicking through UI. Always set sensitive=true for destructive commands.",
+        {
+            "command": {"type": "string", "description": "Shell command to execute"},
+            "timeout": {"type": "number", "description": "Timeout in seconds (default 15, max 60)"},
+            "sensitive": _SENSITIVE,
+            "reason": _REASON,
+        },
+        ["command"],
+    ),
+    _fn(
+        "browser_tabs",
+        "List open Chromium tabs via local CDP debug port (when Chrome/Edge is launched with --remote-debugging-port=9222).",
+        {
+            "port": {"type": "integer", "description": "CDP debug port, default 9222"},
+        },
+    ),
 ]
 
 
@@ -164,6 +182,7 @@ class ToolBox:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         reader=None,  # elements.Reader: the controls on screen; None to work from pixels alone
+        mcp=None,  # optional mcp_client.McpRegistry for external MCP tools
     ):
         self.executor = executor
         self._capture = capture
@@ -171,16 +190,19 @@ class ToolBox:
         self.sleep = sleep
         self.clock = clock
         self.reader = reader
+        self.mcp = mcp
         self.elements: list[uia.Element] = []  # the newest list the model was given
         self.last: Screenshot | None = None
         self.relative = False  # the model gives positions from 0 to 1000 instead of in screenshot pixels
         self.stop_event = None  # optional threading.Event set by Agent so settle/wait wake immediately
 
     def schemas(self) -> list[dict]:
-        schemas = RELATIVE_SCHEMAS if self.relative else SCHEMAS
+        base = RELATIVE_SCHEMAS if self.relative else SCHEMAS
         if self.reader is None:
-            return [s for s in schemas if s["function"]["name"] != "press"]
-        return schemas
+            base = [s for s in base if s["function"]["name"] != "press"]
+        if self.mcp is not None:
+            return [*base, *self.mcp.schemas()]
+        return base
 
     def observe(self, shot: Screenshot) -> str:
         """Read the controls on `shot` and return them as the list the model reads; "" when there are none."""
@@ -266,6 +288,12 @@ class ToolBox:
         return round(v * self.last.scale)
 
     def call(self, name: str, args: dict) -> ToolResult:
+        if self.mcp is not None and self.mcp.has_tool(name):
+            try:
+                out = self.mcp.call_tool(name, dict(args))
+                return ToolResult(out[:4000] if out else "Done.")
+            except Exception as e:
+                return ToolResult(f"MCP tool failed: {e}", ok=False)
         if name not in TOOL_NAMES:
             return ToolResult(f"Unknown tool {name!r}.", ok=False)
         ex, ov = self.executor, self.overlay
@@ -301,6 +329,7 @@ class ToolBox:
         if name == "drag":
             x1, y1 = self._pt(args)
             x2, y2 = self._pt(args, "x2", "y2")
+            ov.pulse(x1, y1)
             ex.drag(x1, y1, x2, y2)
             return ToolResult("Dragged.", acted=True)
 
@@ -326,6 +355,7 @@ class ToolBox:
         if name == "scroll":
             if "x" in args and "y" in args:
                 x, y = self._pt(args)
+                ov.pulse(x, y)
                 ex.scroll(int(args["amount"]), x, y)
             else:
                 ex.scroll(int(args["amount"]))
@@ -370,5 +400,52 @@ class ToolBox:
         if name == "style_captions":
             ov.style(args.get("background"), args.get("color"))
             return ToolResult("Caption style updated.")
+
+        if name == "run_command":
+            import subprocess
+            import sys
+
+            cmd = str(args.get("command") or "").strip()
+            if not cmd:
+                return ToolResult("No command provided.", ok=False)
+            timeout = min(max(float(args.get("timeout", 15)), 1.0), 60.0)
+            shell_args = (
+                ["powershell", "-NoProfile", "-Command", cmd]
+                if sys.platform == "win32"
+                else ["sh", "-c", cmd]
+            )
+            try:
+                proc = subprocess.run(
+                    shell_args,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                )
+                combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+                if len(combined) > 4000:
+                    combined = combined[:4000] + "\n…[truncated]"
+                return ToolResult(
+                    combined or f"Exit code {proc.returncode}.",
+                    ok=proc.returncode == 0,
+                )
+            except subprocess.TimeoutExpired:
+                return ToolResult(f"Command timed out after {timeout:.0f}s.", ok=False)
+            except Exception as e:
+                return ToolResult(f"Command failed: {e}", ok=False)
+
+        if name == "browser_tabs":
+            from opensky import cdp
+
+            port = int(args.get("port", 9222))
+            try:
+                tabs = cdp.list_cdp_tabs(port=port)
+            except Exception as e:
+                return ToolResult(f"Could not reach CDP on port {port}: {e}", ok=False)
+            if not tabs:
+                return ToolResult(f"No open page tabs found on CDP port {port}.")
+            lines = [f"{i + 1}. {t.title} — {t.url}" for i, t in enumerate(tabs)]
+            return ToolResult("\n".join(lines))
 
         return ToolResult(f"Unhandled tool {name!r}.")

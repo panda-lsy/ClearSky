@@ -211,3 +211,93 @@ def test_windows_speaker_uses_chinese_and_hush_cancels(monkeypatch):
     speaker.hush()
     assert stopped.wait(2)
     assert speech.closing_caption("操作已完成。", [], multilingual=True) == "操作已完成。"
+
+
+def test_spoken_strips_emojis_paths_and_backslashes():
+    from opensky.speech import split_speech_lines
+
+    raw = (
+        "🎉 已保存文件到 C:\\Users\\Example\\.opensky\\skills\\demo\\SKILL.md，"
+        "并清理了多余符号 || ~~完成~~ ✅"
+    )
+    cleaned = spoken(raw, multilingual=True)
+    assert "\\" not in cleaned
+    assert "🎉" not in cleaned and "✅" not in cleaned
+    assert "|" not in cleaned and "~" not in cleaned
+    assert "SKILL.md" in cleaned
+
+    posix_cleaned = spoken("Opened /usr/local/bin/python3 now 🚀", multilingual=False)
+    assert "/" not in posix_cleaned and "🚀" not in posix_cleaned
+    assert "python3" in posix_cleaned
+
+    lines = split_speech_lines("第一行内容已完成。第二行继续处理！", multilingual=True)
+    assert lines == ["第一行内容已完成。", "第二行继续处理！"]
+
+
+def test_speaker_emits_on_line_in_sync_with_tts(monkeypatch):
+    from opensky import speech
+
+    events: list[tuple[str, str]] = []
+    done = threading.Event()
+
+    def fake_speak(text, _voice, _stop):
+        events.append(("speak", text))
+        if len([k for k, _ in events if k == "speak"]) == 2:
+            done.set()
+
+    monkeypatch.setattr(speech.windows_tts, "speak", fake_speak)
+    s = speech.Speaker("windows:zh-CN:Microsoft Huihui Desktop", echo_seconds=0)
+    s.say("第一句。第二句。", on_line=lambda line: events.append(("caption", line)))
+    assert done.wait(2)
+    assert events == [
+        ("caption", "第一句。"),
+        ("speak", "第一句。"),
+        ("caption", "第二句。"),
+        ("speak", "第二句。"),
+    ]
+
+
+def test_barge_in_mutes_tts_fast_forwards_captions_and_listens(monkeypatch):
+    import numpy as np
+    from opensky import speech, voice
+
+    spoken_audio: list[str] = []
+    captions: list[str] = []
+    first_started = threading.Event()
+    all_captions = threading.Event()
+
+    def fake_speak(text, _voice, stop):
+        spoken_audio.append(text)
+        first_started.set()
+        stop.wait(2)
+
+    monkeypatch.setattr(speech.windows_tts, "speak", fake_speak)
+    monkeypatch.setattr(speech.Speaker, "_fast_caption_delay", staticmethod(lambda _line: 0.02))
+
+    s = speech.Speaker("windows:zh-CN:Microsoft Huihui Desktop", echo_seconds=0.4)
+
+    def on_line(line: str) -> None:
+        captions.append(line)
+        if len(captions) == 3:
+            all_captions.set()
+
+    s.say("第一句。第二句。第三句。", on_line=on_line)
+    assert first_started.wait(2)
+    assert s.speaking is True
+
+    # Simulate Recorder detecting sustained user speech during TTS playback
+    rec = voice.Recorder()
+    rec._arm(None, None, True, None, 0.0)
+    rec.deaf = lambda: s.speaking
+    rec.on_barge_in = s.mute_to_captions
+    loud = np.full((800, 1), int(0.15 * 32768), dtype=np.int16)
+    for i in range(voice.BARGE_IN_FRAMES):
+        rec._chunk(loud, 0.05 * (i + 1))
+
+    # Voice is muted immediately, recorder kept pre-roll chunks & is now listening,
+    # and remaining captions fast-forward silently without calling TTS again.
+    assert s.speaking is False
+    assert len(rec._chunks) == voice.BARGE_IN_FRAMES
+    assert all_captions.wait(2)
+    assert captions == ["第一句。", "第二句。", "第三句。"]
+    assert spoken_audio == ["第一句。"]

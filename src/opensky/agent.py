@@ -20,11 +20,12 @@ from typing import Callable, Iterator
 
 from opensky import elements as uia
 from opensky import safety
+from opensky.screen import changed_share, crop_changed_region, data_url_for_image
 from opensky.tools import APP_START, ToolBox, ToolResult
 
 log = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """You are OpenSky, an assistant that operates the user's computer for them.
+SYSTEM_PROMPT = """You are {assistant_name}, an assistant that operates the user's computer for them.
 {scale}
 
 How to work:
@@ -46,6 +47,13 @@ PIXELS = """You see the screen as screenshots with a faint labelled grid every 1
 All coordinates you give are pixels in the most recent screenshot."""
 RELATIVE = """You see the screen as screenshots.
 All coordinates you give are relative to the most recent screenshot, from 0 to 1000: x 0 is the left edge and 1000 the right, y 0 is the top and 1000 the bottom."""
+
+
+def default_system_prompt(assistant_name: str = "ClearSky") -> str:
+    """Return the editable default system prompt with the user's chosen assistant name."""
+    name = (assistant_name or "").strip() or "ClearSky"
+    return SYSTEM_PROMPT.replace("{assistant_name}", name).replace("\n{scale}\n", "\n")
+
 
 CONTROLS = "Controls on screen (number, kind, name, centre):"
 TOOK_OVER = "Not run: the user took over the mouse and keyboard."
@@ -72,10 +80,17 @@ class Turn:
         self.content = ""
         self.calls: list[SimpleNamespace] = []  # the calls yielded so far
         self.done = False  # the model said its calls finish the task (CLI bridges)
+        self.finish_reason: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        return (self.finish_reason or "").lower() in ("length", "max_tokens")
 
     def __iter__(self) -> Iterator[SimpleNamespace]:
         if hasattr(self.response, "choices"):
-            msg = self.response.choices[0].message
+            choice = self.response.choices[0]
+            msg = choice.message
+            self.finish_reason = getattr(choice, "finish_reason", None)
             self.content, self.done = msg.content or "", getattr(msg, "done", False) is True
             for call in msg.tool_calls or []:
                 self.calls.append(call)
@@ -88,7 +103,10 @@ class Turn:
             self.done = self.done or getattr(chunk, "done", False) is True
             if not chunk.choices:
                 continue
-            delta = chunk.choices[0].delta
+            choice = chunk.choices[0]
+            if getattr(choice, "finish_reason", None):
+                self.finish_reason = choice.finish_reason
+            delta = choice.delta
             self.content += getattr(delta, "content", None) or ""
             for piece in getattr(delta, "tool_calls", None) or []:
                 index = piece.index if piece.index is not None else len(parts)  # some servers leave it out
@@ -117,6 +135,9 @@ class Turn:
             yield call
 
 
+MAX_AUTO_CONTINUES = 3
+
+
 class Agent:
     def __init__(
         self,
@@ -129,8 +150,14 @@ class Agent:
         settle_seconds: float = 1.5,
         confirm: Confirm | None = None,
         confirm_all: bool = False,
+        permission_mode: str | None = None,
+        risky_words: str = "",
+        disabled_default_risky_words: str = "",
         on_event: OnEvent | None = None,
+        assistant_name: str = "ClearSky",
+        system_prompt: str = "",
         instructions: str = "",
+        extra_context: str = "",
         clock: Callable[[], float] = time.monotonic,
     ):
         self.client = client
@@ -141,10 +168,18 @@ class Agent:
         self.settle_seconds = settle_seconds
         self.confirm = confirm
         self.confirm_all = confirm_all
+        self.permission_mode = safety.normalize_permission_mode(permission_mode, confirm_all=confirm_all)
+        self.risky_words = safety.parse_risky_words(risky_words)
+        self.disabled_default_risky_words = safety.parse_risky_words(disabled_default_risky_words)
         self.on_event = on_event or (lambda kind, text: None)
+        self.assistant_name = (assistant_name or "").strip() or "ClearSky"
+        self.system_prompt = (system_prompt or "").strip()
         self.instructions = instructions.strip()
+        self.extra_context = extra_context.strip()
         self.clock = clock
         self.stop_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._pause_event.set()
         self._turn_lock = threading.Lock()
         self._active_turn: Turn | None = None
         if hasattr(self.toolbox, "stop_event"):
@@ -154,14 +189,51 @@ class Agent:
         self.messages: list[dict] = []
         self.reset()
 
-    def reset(self) -> None:
-        prompt = SYSTEM_PROMPT.format(scale=RELATIVE if self.toolbox.relative else PIXELS)
+    def _build_system_prompt(self) -> str:
+        name = self.assistant_name or "ClearSky"
+        scale_text = RELATIVE if self.toolbox.relative else PIXELS
+        if self.system_prompt:
+            prompt = self.system_prompt.replace("{assistant_name}", name)
+            if "{scale}" in prompt:
+                prompt = prompt.replace("{scale}", scale_text)
+            else:
+                prompt = f"{prompt}\n\n{scale_text}"
+        else:
+            prompt = SYSTEM_PROMPT.replace("{assistant_name}", name).replace("{scale}", scale_text)
         if self.instructions:
             prompt += f"\n\nThe user's own instructions; follow them unless they conflict with the rules above:\n{self.instructions}"
-        self.messages = [{"role": "system", "content": prompt}]
+        if self.extra_context:
+            prompt += f"\n\n{self.extra_context}"
+        return prompt
+
+    def update_extra_context(
+        self,
+        extra_context: str,
+        *,
+        assistant_name: str | None = None,
+        system_prompt: str | None = None,
+        instructions: str | None = None,
+    ) -> None:
+        """Hot-refresh dynamic skills/memory/prompt context without resetting conversation history."""
+        self.extra_context = extra_context.strip()
+        if assistant_name is not None:
+            self.assistant_name = (assistant_name or "").strip() or "ClearSky"
+        if system_prompt is not None:
+            self.system_prompt = (system_prompt or "").strip()
+        if instructions is not None:
+            self.instructions = (instructions or "").strip()
+        prompt = self._build_system_prompt()
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0] = {"role": "system", "content": prompt}
+        else:
+            self.messages.insert(0, {"role": "system", "content": prompt})
+
+    def reset(self) -> None:
+        self.messages = [{"role": "system", "content": self._build_system_prompt()}]
 
     def stop(self) -> None:
         self.stop_event.set()
+        self._pause_event.set()
         with self._turn_lock:
             turn = self._active_turn
         if turn is not None:
@@ -169,6 +241,16 @@ class Agent:
                 turn.close()
             except Exception:
                 pass
+
+    def pause(self) -> None:
+        self._pause_event.clear()
+
+    def resume(self) -> None:
+        self._pause_event.set()
+
+    @property
+    def paused(self) -> bool:
+        return not self._pause_event.is_set()
 
     def steer(self, text: str) -> None:
         """Something the user said or typed while the task runs; it reaches the model's next turn."""
@@ -186,11 +268,41 @@ class Agent:
         if self.stop_event.is_set():
             raise Stopped()
 
+    def _check_pause(self) -> None:
+        if self._pause_event.is_set():
+            return
+        self.on_event("status", "Paused")
+        while not self._pause_event.is_set():
+            self._check_stop()
+            self._pause_event.wait(0.1)
+        self._check_stop()
+        self.on_event("status", "Continuing…")
+
     # -- messages -----------------------------------------------------------
 
-    def _image_message(self, caption: str, shot) -> dict:
-        return {"role": "user", "content": [{"type": "text", "text": f"{caption} ({shot.width}x{shot.height})"},
-                                            *self._screen(shot)]}
+    def _image_message(
+        self,
+        caption: str,
+        shot,
+        *,
+        crop: tuple | None = None,
+        note: str = "",
+    ) -> dict:
+        header = f"{caption} ({shot.width}x{shot.height})"
+        if note:
+            header += f"\n{note}"
+        parts: list[dict] = [{"type": "text", "text": header}, *self._screen(shot)]
+        if crop is not None:
+            crop_img, (x1, y1, x2, y2) = crop
+            parts.append({
+                "type": "text",
+                "text": f"[Focused crop of changed region ({x1},{y1})-({x2},{y2})]",
+            })
+            parts.append({
+                "type": "image_url",
+                "image_url": {"url": data_url_for_image(crop_img, max_width=640, quality=85)},
+            })
+        return {"role": "user", "content": parts}
 
     def _screen(self, shot) -> list[dict]:
         """A screenshot as message parts: the image, and the list of controls on it when there is one."""
@@ -219,6 +331,7 @@ class Agent:
 
     def run(self, user_text: str, context: dict | None = None, look: bool = True) -> str:
         self.stop_event.clear()
+        self._pause_event.set()
         self._hold_until = 0.0
         while not self._notes.empty():  # notes meant for an earlier task
             self._notes.get_nowait()
@@ -229,14 +342,15 @@ class Agent:
             if context.get("selection"):
                 parts.append(f"\n[Selected text:\n{context['selection']}\n]")
         content: list[dict] = [{"type": "text", "text": "".join(parts)}]
+        initial_shot = None
         if look:
-            shot = self.toolbox.look()
-            content[0]["text"] += f"\n[Screenshot attached, {shot.width}x{shot.height}]"
-            content.extend(self._screen(shot))
+            initial_shot = self.toolbox.look()
+            content[0]["text"] += f"\n[Screenshot attached, {initial_shot.width}x{initial_shot.height}]"
+            content.extend(self._screen(initial_shot))
         self.messages.append({"role": "user", "content": content})
 
         try:
-            return self._loop()
+            return self._loop(prev_image=initial_shot.image if initial_shot is not None else None)
         except Stopped:
             self._answer_dangling_calls()
             self.messages.append({"role": "user", "content": "[The user stopped you.]"})
@@ -250,11 +364,16 @@ class Agent:
             step, model, actions, settle, screenshot,
         )
 
-    def _loop(self) -> str:
+    def _loop(self, prev_image=None) -> str:
         step = 0
+        auto_continues = 0
+        continued_parts: list[str] = []
+        stagnant_steps = 0
+        last_action_sig = ""
         for _ in range(self.max_steps):
             step += 1
             self._check_stop()
+            self._check_pause()
             self._catch_up()
             self._prune_images()
             self.on_event("status", "Thinking…")
@@ -285,6 +404,7 @@ class Agent:
             try:
                 for call in turn:  # each call runs as soon as the model has finished writing it
                     self._check_stop()
+                    self._check_pause()
                     if turn.content and not told:
                         self.on_event("assistant", turn.content)
                         told = True
@@ -316,16 +436,29 @@ class Agent:
             # model time excludes the time spent running tool calls
             model_time = self.clock() - model_start - action_time
             self._check_stop()
+            self._check_pause()
 
             settle_time = 0.0
             screenshot_time = 0.0
             try:
                 if not turn.calls:
-                    answer = turn.content.strip() or "Done."
+                    if turn.truncated and auto_continues < MAX_AUTO_CONTINUES:
+                        if turn.content:
+                            continued_parts.append(turn.content)
+                        auto_continues += 1
+                        self.on_event("status", "Continuing…")
+                        self.messages.append({
+                            "role": "user",
+                            "content": "Continue directly from where you left off without repeating earlier text.",
+                        })
+                        continue
+                    full = "".join([*continued_parts, turn.content]).strip()
+                    answer = full or "Done."
                     self.on_event("answer", answer)
                     return answer
-                if turn.done and all_ok:  # the model said these calls finish it: no checking turn
-                    answer = turn.content.strip() or "Done."
+                if turn.done and all_ok and not turn.truncated:  # the model said these calls finish it: no checking turn
+                    full = "".join([*continued_parts, turn.content]).strip()
+                    answer = full or "Done."
                     self.on_event("answer", answer)
                     return answer
                 if acted and not self._held():
@@ -338,8 +471,35 @@ class Agent:
                     self._check_stop()
                 if not self._held():
                     screenshot_start = self.clock()
+                    action_sig = "|".join(
+                        f"{c.function.name}:{c.function.arguments}" for c in turn.calls
+                    )
                     for shot in shots[-1:]:
-                        self.messages.append(self._image_message("Screen now", shot))
+                        crop_info = None
+                        recovery_note = ""
+                        if prev_image is not None and getattr(shot, "image", None) is not None:
+                            try:
+                                share = changed_share(prev_image, shot.image)
+                                crop_info = crop_changed_region(prev_image, shot.image)
+                            except Exception:
+                                share = 1.0
+                            if acted and (share < 0.002 or (action_sig == last_action_sig and share < 0.01)):
+                                stagnant_steps += 1
+                            elif acted:
+                                stagnant_steps = 0
+                            if stagnant_steps >= 2:
+                                recovery_note = (
+                                    f"[Recovery hint: your last {stagnant_steps} actions caused almost no visible "
+                                    "screen change or repeated the same target. Switch strategy: use press with a "
+                                    "numbered control, try a keyboard shortcut, scroll, or explain the blocker.]"
+                                )
+                                self.on_event("status", "Retrying with another approach…")
+                        if getattr(shot, "image", None) is not None:
+                            prev_image = shot.image
+                        last_action_sig = action_sig
+                        self.messages.append(
+                            self._image_message("Screen now", shot, crop=crop_info, note=recovery_note)
+                        )
                     screenshot_time = self.clock() - screenshot_start
             finally:  # log every completed step, even when the user stops during settling
                 self._log_step(step, model_time, action_time, settle_time, screenshot_time)
@@ -411,7 +571,15 @@ class Agent:
         control = uia.describe(el) if el is not None else None
         desc = safety.describe(name, args, control)
         self.on_event("tool", desc)
-        if safety.needs_review(name, args, self.confirm_all, control):
+        if safety.needs_review(
+            name,
+            args,
+            self.confirm_all,
+            control,
+            permission_mode=self.permission_mode,
+            custom_risky_words=self.risky_words,
+            disabled_default_risky_words=self.disabled_default_risky_words,
+        ):
             self.toolbox.show_target(args)
             if self.confirm is None or not self.confirm(desc):
                 self.on_event("status", "Declined")

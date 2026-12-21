@@ -545,6 +545,43 @@ def test_yes_and_no_answer_a_review_by_voice():
     assert [c[0] for c in shell.executor.calls] == ["type"]
 
 
+def test_external_action_requires_current_desktop_review(monkeypatch):
+    shell = always_on([
+        reply(calls=[tool_call("1", "browser_tabs", "{}")]),
+        reply("Review complete."),
+    ])
+    # No browser, tools, or model is contacted in this test.
+    observed = []
+    from opensky import cdp
+    monkeypatch.setattr(cdp, "list_cdp_tabs", lambda **kwargs: observed.append("reviewed") or [])
+    recorder = with_voice(shell, "Sky, list my browser tabs", "yes please")
+    shell.engine.listen()
+    recorder.on_done()
+    card = shell.next("confirm")
+    assert card["review_id"]
+    recorder.on_done()
+    shell.send(type="task.confirm", ok=True, review_id="expired")
+    assert not shell.engine._confirm.is_set()
+    assert observed == []
+    shell.send(type="task.confirm", ok=True, review_id=card["review_id"])
+    shell.next("finished")
+    assert observed == ["reviewed"]
+
+
+def test_upgrade_preserves_existing_review_choice(tmp_path):
+    from opensky.config import load_config
+    f = tmp_path / "config.json"
+    for data, expected in [
+        ({"confirm_all_actions": True}, "approve"),
+        ({"confirm_all_actions": False}, "auto"),
+        ({"confirm_all_actions": True, "permission_mode": "auto"}, "auto"),
+    ]:
+        f.write_text(json.dumps(data))
+        cfg = load_config(f)
+        assert cfg.permission_mode == expected
+        assert cfg.memory_enabled is False
+
+
 def test_stopping_a_task_keeps_always_on_listening():
     shell = always_on([reply(calls=[tool_call("1", "type_text", json.dumps({"text": "x"}))])], confirm_all=True)
     recorder = with_voice(shell, "Sky, type x")
@@ -1155,3 +1192,382 @@ def test_preview_voice_emits_error_when_local_pack_uninstalled(monkeypatch):
     shell.send(type="voice.preview", voice=local_voice)
     ev = shell.next("preview")
     assert ev["state"] == "error" and ev["voice"] == local_voice
+
+
+def test_permission_modes_and_custom_risky_words():
+    from opensky import safety
+
+    custom = safety.parse_risky_words("转账, drop db\nformat")
+    # approve: asks even for harmless click
+    assert safety.needs_review("click", {"x": 1, "y": 2}, permission_mode="approve", custom_risky_words=custom) is True
+    # auto: asks for custom risky word or sensitive flag
+    assert safety.needs_review("type_text", {"text": "请转账 100"}, permission_mode="auto", custom_risky_words=custom) is True
+    assert safety.needs_review("click", {"x": 1, "y": 2, "sensitive": True}, permission_mode="auto", custom_risky_words=custom) is True
+    assert safety.needs_review("click", {"x": 1, "y": 2}, permission_mode="auto", custom_risky_words=custom) is False
+    # full: allows sensitive flag, still blocks risky words
+    assert safety.needs_review("click", {"x": 1, "y": 2, "sensitive": True}, permission_mode="full", custom_risky_words=custom) is False
+    assert safety.needs_review("type_text", {"text": "请转账 100"}, permission_mode="full", custom_risky_words=custom) is True
+    # unrestricted: ignores all risky words and sensitive flags
+    assert safety.needs_review("type_text", {"text": "请转账 100"}, permission_mode="unrestricted", custom_risky_words=custom) is False
+    assert safety.needs_review("type_text", {"text": "rm -rf /"}, permission_mode="unrestricted", custom_risky_words=custom) is False
+
+
+def test_session_permission_opacity_and_conversation_continuity():
+    shell = Shell([reply("First reply."), reply("Second reply.")])
+    shell.send(type="permission.set", id=1, mode="unrestricted")
+    assert shell.next("permission.changed")["permission_mode"] == "unrestricted"
+    assert shell.reply_to(1)["result"]["permission_mode"] == "unrestricted"
+    assert shell.engine.effective_permission_mode() == "unrestricted"
+
+    # Run turn 1, then save settings (opacity): conversation messages must be preserved until chat.new.
+    shell.send(type="task.run", text="remember alpha")
+    assert shell.next("finished")["answer"] == "First reply."
+    shell.send(type="settings.save", id=2, ui_opacity=0.75)
+    assert shell.next("appearance.changed")["ui_opacity"] == 0.75
+    assert shell.reply_to(2)["ok"] is True
+    assert shell.engine._saved_messages is not None and len(shell.engine._saved_messages) > 1
+
+
+def test_dnd_quiet_hours_and_fullscreen_suppression():
+    from datetime import datetime
+    from opensky.engine import in_quiet_hours
+
+    # Overnight quiet hours (22:00 -> 08:00)
+    assert in_quiet_hours("22:00", "08:00", datetime(2026, 1, 1, 23, 30)) is True
+    assert in_quiet_hours("22:00", "08:00", datetime(2026, 1, 1, 7, 15)) is True
+    assert in_quiet_hours("22:00", "08:00", datetime(2026, 1, 1, 14, 0)) is False
+    # Same-day quiet hours (13:00 -> 14:30)
+    assert in_quiet_hours("13:00", "14:30", datetime(2026, 1, 1, 13, 45)) is True
+    assert in_quiet_hours("13:00", "14:30", datetime(2026, 1, 1, 15, 0)) is False
+
+    # Fullscreen DND blocks passive voice trigger, but manual summon works.
+    shell = Shell([reply("Manual ok.")], cfg=Config(provider="openai", api_key="sk-test", dnd_fullscreen=True))
+    shell.engine.is_fullscreen = lambda: True
+    shell.engine.transcribe = lambda _wav: "hello"
+    shell.engine._hear(b"wav", listening=True)
+    assert shell.events.empty()
+
+    shell.engine.mark_manual()
+    shell.engine._hear(b"wav", listening=True)
+    assert shell.next("finished")["answer"] == "Manual ok."
+
+
+def test_check_microphone_forces_refresh_on_inactive_stream():
+    refreshed = []
+
+    class FakeRec:
+        microphone = ""
+        heard_at = 100.0
+        stream_active = False
+
+        def start(self, **_k):
+            self.stream_active = True
+
+        def stop(self):
+            return b""
+
+        def refresh(self, *, force=False):
+            refreshed.append(force)
+
+    shell = Shell()
+    shell.engine.recorder = FakeRec()
+    shell.engine.transcribe = lambda _wav: ""
+    shell.engine.recording = True
+    shell.engine.check_microphone(100.5)
+    assert refreshed == [True]
+
+
+def test_task_pause_resume_and_disabled_default_risky_words():
+    shell = Shell()
+    shell.send(type="settings.get", id=1)
+    res = shell.reply_to(1)["result"]
+    assert "rm -rf" in res["default_risky_words"]
+    assert "shutdown" in res["default_risky_words"]
+
+    shell.send(
+        type="settings.save",
+        id=2,
+        risky_words="转账, 清空",
+        disabled_default_risky_words="shutdown",
+    )
+    assert shell.reply_to(2)["ok"] is True
+    assert shell.saved[-1].risky_words == "转账, 清空"
+    assert shell.saved[-1].disabled_default_risky_words == "shutdown"
+
+    # Pause & resume emit paused events while a task is running
+    class FakeAgent:
+        def __init__(self):
+            self.paused = False
+
+        def pause(self):
+            self.paused = True
+
+        def resume(self):
+            self.paused = False
+
+    fake_agent = FakeAgent()
+    shell.engine.agent = fake_agent
+    shell.engine.running = True
+    shell.send(type="task.pause")
+    assert shell.next("paused") == {"type": "paused", "on": True}
+    assert fake_agent.paused is True
+    shell.send(type="task.resume")
+    assert shell.next("paused") == {"type": "paused", "on": False}
+    assert fake_agent.paused is False
+
+
+def test_memory_auto_capture_and_management(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_HOME", str(tmp_path))
+    shell = Shell([reply("好的，我记住了。")], cfg=Config(provider="openai", api_key="sk-test", memory_enabled=True))
+    shell.send(type="task.run", text="记住我默认用 Chrome 打开链接")
+    assert shell.next("finished")["answer"] == "好的，我记住了。"
+
+    shell.send(type="memories.list", id=1)
+    items = shell.reply_to(1)["result"]
+    assert len(items) == 1
+    assert "Chrome" in items[0]["detail"]
+    mid = items[0]["id"]
+
+    shell.send(type="memories.delete", id=2, memory_id=mid)
+    res = shell.reply_to(2)["result"]
+    assert res["deleted"] is True and res["memories"] == []
+
+
+def test_skills_import_toggle_delete_and_agent_prompt(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_HOME", str(tmp_path))
+    shell = Shell()
+    md = "---\nname: daily-brief\ndescription: Summarize daily notes\n---\n\n# Steps\n1. Read notes."
+    shell.send(type="skills.import", id=1, content=md)
+    imported = shell.reply_to(1)
+    assert imported["ok"] is True
+    assert imported["result"]["skill"]["name"] == "daily-brief"
+    assert len(imported["result"]["skills"]) == 1
+
+    shell.send(type="skills.prompt", id=2, locale="zh-CN")
+    prompt_res = shell.reply_to(2)["result"]
+    assert "SKILL.md" in prompt_res["prompt"]
+    assert "skills" in prompt_res["skills_dir"]
+
+    shell.send(type="skills.toggle", id=3, skill_id="daily-brief", enabled=False)
+    assert shell.reply_to(3)["result"]["skill"]["enabled"] is False
+    shell.send(type="skills.delete", id=4, skill_id="daily-brief")
+    deleted = shell.reply_to(4)["result"]
+    assert deleted["deleted"] is True and deleted["skills"] == []
+
+
+def test_skills_hot_reload_updates_active_agent_without_reset(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENSKY_HOME", str(tmp_path))
+    shell = Shell([reply("Turn 1 ok."), reply("Turn 2 ok.")], cfg=Config(provider="openai", api_key="sk-test"))
+    shell.send(type="task.run", text="hello")
+    assert shell.next("finished")["answer"] == "Turn 1 ok."
+    msg_count_after_t1 = len(shell.engine.agent.messages)
+    assert "hot-skill" not in shell.engine.agent.messages[0]["content"]
+
+    # Simulate an external agent dropping a new SKILL.md directly into ~/.opensky/skills/
+    ext_dir = tmp_path / "skills" / "hot-skill"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    (ext_dir / "SKILL.md").write_text(
+        "---\nname: hot-skill\ndescription: Hot reloaded skill\n---\n\nAlways reply concisely.\n",
+        encoding="utf-8",
+    )
+
+    shell.send(type="skills.reload", id=10)
+    res = shell.reply_to(10)["result"]
+    assert res["count"] == 1
+    assert res["skills"][0]["name"] == "hot-skill"
+    # Active agent system prompt is hot-updated while preserving conversation history
+    assert "hot-skill" in shell.engine.agent.messages[0]["content"]
+    assert len(shell.engine.agent.messages) == msg_count_after_t1
+
+
+def test_skill_frontmatter_parses_yaml_multiline_descriptions():
+    from opensky.skills import parse_skill_markdown
+
+    folded = (
+        "---\n"
+        "name: hyperframes-keyframes\n"
+        "description: >\n"
+        "  Use when a HyperFrames composition needs a punch-in,\n"
+        "  punch-out, zoom, or reframe.\n"
+        "---\n\n"
+        "# Body\n"
+    )
+    name, desc, _ = parse_skill_markdown(folded)
+    assert name == "hyperframes-keyframes"
+    assert desc == "Use when a HyperFrames composition needs a punch-in, punch-out, zoom, or reframe."
+
+    literal = (
+        "---\n"
+        "name: tavily-map\n"
+        "description: |\n"
+        "  Discover and list all URLs on a website.\n"
+        "  Faster than crawling.\n"
+        "---\n\n"
+        "# Body\n"
+    )
+    name2, desc2, _ = parse_skill_markdown(literal)
+    assert name2 == "tavily-map"
+    assert desc2 == "Discover and list all URLs on a website. Faster than crawling."
+
+
+def test_user_title_and_awake_conversation_skips_repeat_wake_word():
+    shell = always_on([reply("好的，先生。"), reply("已继续处理，先生。")], wake_word=True)
+    shell.send(type="settings.save", id=1, wake_names="贾维斯", user_title="先生")
+    assert shell.reply_to(1)["ok"] is True
+    assert shell.saved[-1].user_title == "先生"
+
+    recorder = with_voice(
+        shell,
+        "随便聊聊背景音",
+        "贾维斯，打开记事本",
+        "再帮我写一行字",
+        "新对话前的背景音",
+    )
+    shell.engine.listen()
+    # Before conversation starts, wake word is required
+    shell.engine._hear(b"bg1", listening=True)
+    assert not shell.client.requests
+
+    # Wake word starts the conversation
+    recorder.on_done()
+    assert shell.next("transcript")["text"] == "打开记事本"
+    assert shell.next("finished")["answer"] == "好的，先生。"
+    assert "先生" in shell.engine.agent.messages[0]["content"]
+
+    # Follow-up in the same conversation does NOT need "贾维斯" again
+    recorder.on_done()
+    assert shell.next("transcript")["text"] == "再帮我写一行字"
+    assert shell.next("finished")["answer"] == "已继续处理，先生。"
+
+    # After chat.new, wake word is required again
+    shell.send(type="chat.new")
+    shell.next("history.updated")
+    shell.engine._hear(b"bg2", listening=True)
+    assert len(shell.client.requests) == 2
+
+
+def test_persistent_mode_continues_ongoing_task_until_done():
+    shell = Shell(
+        [
+            reply("正在编译，进度 50%。[CONTINUE]"),
+            reply("仍在等待，进度 80%。[CONTINUE]"),
+            reply("编译已全部完成！"),
+        ],
+        cfg=Config(provider="openai", api_key="sk-test", persistent_mode=True),
+    )
+    shell.engine._persistent_interval = 0.0
+    shell.send(type="task.run", text="帮我盯着编译直到完成")
+    finished = shell.next("finished")
+    assert finished["answer"] == "编译已全部完成！"
+    assert len(shell.client.requests) == 3
+
+    # Toggling persistent mode via IPC broadcasts persistent.changed
+    shell.send(type="persistent.set", id=7, enabled=False)
+    assert shell.next("persistent.changed")["persistent_mode"] is False
+    assert shell.reply_to(7)["result"]["persistent_mode"] is False
+    assert shell.engine.effective_persistent_mode() is False
+
+
+def test_intent_filter_ignores_side_chat_and_allows_commands():
+    classified: list[str] = []
+
+    shell = Shell(
+        [reply("好的，已打开计算器。"), reply("收到，已帮你查天气。"), reply("手动触发收到。")],
+        cfg=Config(provider="openai", api_key="sk-test", intent_filter=True, wake_names="贾维斯"),
+    )
+
+    def fake_classifier(text: str) -> bool:
+        classified.append(text)
+        return "帮我" in text or "打开" in text
+
+    shell.engine.intent_classifier = fake_classifier
+
+    # 1. Casual side-chat in passive listening mode is ignored
+    shell.engine.transcribe = lambda _wav: "你中午想吃什么呀？"
+    shell.engine._hear(b"wav1", listening=True)
+    ignored = shell.next("intent.ignored")
+    assert ignored["text"] == "你中午想吃什么呀？"
+    assert not shell.client.requests
+    assert classified == ["你中午想吃什么呀？"]
+
+    # 2. Actual command in passive listening mode passes through
+    shell.engine.transcribe = lambda _wav: "帮我打开计算器"
+    shell.engine._hear(b"wav2", listening=True)
+    assert shell.next("transcript")["text"] == "帮我打开计算器"
+    assert shell.next("finished")["answer"] == "好的，已打开计算器。"
+    assert classified == ["你中午想吃什么呀？", "帮我打开计算器"]
+
+    # 3. Explicit wake word bypasses the classifier completely
+    shell.engine.transcribe = lambda _wav: "贾维斯，明天天气怎么样"
+    shell.engine._hear(b"wav3", listening=True)
+    assert shell.next("finished")["answer"] == "收到，已帮你查天气。"
+    assert len(classified) == 2
+
+    # 4. Manual push-to-talk (listening=False) bypasses the classifier
+    shell.engine.transcribe = lambda _wav: "今天心情不错"
+    shell.engine._hear(b"wav4", listening=False)
+    assert shell.next("finished")["answer"] == "手动触发收到。"
+    assert len(classified) == 2
+
+
+def test_custom_system_prompt_and_assistant_name_from_wake_names():
+    shell = Shell(
+        [reply("好的。"), reply("收到。")],
+        cfg=Config(provider="openai", api_key="sk-test", wake_names="贾维斯, Jarvis"),
+    )
+    shell.send(type="settings.get", id=1)
+    got = shell.reply_to(1)["result"]
+    assert got["default_system_prompt"].startswith("You are 贾维斯,")
+
+    # Running a task syncs the assistant's name from wake_names into the system prompt
+    shell.send(type="task.run", text="你好")
+    assert shell.next("finished")["answer"] == "好的。"
+    sys_msg = shell.engine.agent.messages[0]["content"]
+    assert "You are 贾维斯," in sys_msg
+    assert "You are OpenSky" not in sys_msg
+
+    # Saving a custom system_prompt overrides the default while keeping coordinate scale rules
+    shell.send(
+        type="settings.save",
+        id=2,
+        system_prompt="你是 {assistant_name}，只用极简中文回复。",
+    )
+    assert shell.reply_to(2)["ok"] is True
+    assert shell.saved[-1].system_prompt == "你是 {assistant_name}，只用极简中文回复。"
+    shell.send(type="task.run", text="继续")
+    assert shell.next("finished")["answer"] == "收到。"
+    custom_sys = shell.engine.agent.messages[0]["content"]
+    assert "你是 贾维斯，只用极简中文回复。" in custom_sys
+    assert "screenshots" in custom_sys
+
+
+def test_persistent_max_rounds_cap_steer_event_and_ghost_pill():
+    shell = Shell(
+        [
+            reply("第 1 轮检查。[CONTINUE]"),
+            reply("第 2 轮检查。[CONTINUE]"),
+            reply("不应执行到第 3 轮。"),
+        ],
+        cfg=Config(
+            provider="openai",
+            api_key="sk-test",
+            persistent_mode=True,
+            persistent_max_rounds=2,
+        ),
+    )
+    shell.engine._persistent_interval = 0.0
+    shell.send(type="task.run", text="持续监控直到完成")
+    tick1 = shell.next("persistent.tick")
+    assert tick1["round"] == 1 and tick1["max_rounds"] == 2
+    tick2 = shell.next("persistent.tick")
+    assert tick2["round"] == 2 and tick2["capped"] is True
+    finished = shell.next("finished")
+    assert finished["answer"] == "第 2 轮检查。"
+    assert len(shell.client.requests) == 2
+
+    # Saving ghost_pill emits ghost.changed
+    shell.send(type="settings.save", id=5, ghost_pill=True, persistent_interval=5.0, persistent_max_rounds=15)
+    assert shell.next("ghost.changed") == {"type": "ghost.changed", "ghost_pill": True}
+    assert shell.reply_to(5)["ok"] is True
+    assert shell.saved[-1].persistent_interval == 5.0
+    assert shell.saved[-1].persistent_max_rounds == 15

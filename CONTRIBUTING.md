@@ -29,14 +29,21 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before larger changes.
 
 ## Pull requests
 
-1. Branch from `main`.
+1. For ClearSky, branch from `main` and target `main` in the fork. For an
+   upstream OpenSky contribution, branch from and target their `dev` branch.
 2. Keep the change focused: one fix or feature per PR.
 3. Add or update a test at the public edge of the module you changed
    (`Agent.run`, `ToolBox.call`, `needs_review`, …). Tests must not need a
    display, network or API key; see `tests/conftest.py` for the fakes.
-4. Run `pytest` and make sure it passes.
+4. Run `pytest` and make sure it passes. If you changed `desktop/`, run
+   `npm run typecheck`, `npx oxlint` and `npm test` there too.
 5. Explain *why* in the PR description, and how you checked it works. For UI
    changes, add a screenshot or short clip.
+
+What happens next: on your first pull request GitHub holds the checks as
+"awaiting approval" until the maintainer starts them, so nothing is wrong on
+your side. Reply to each review comment, the bot's included, and press
+**Resolve conversation** once it is settled.
 
 ### Adding a tool
 

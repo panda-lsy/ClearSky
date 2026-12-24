@@ -807,6 +807,7 @@ function select(provider: Provider, clearMsg = true): void {
       provider.help.slice(site.length),
     );
   } else help.textContent = provider.help;
+  if (provider.hint) help.append(` · ${provider.hint}`);
 
   if (provider.kind === 'plan') {
     const badge = $('.badge');

@@ -1,9 +1,10 @@
 // Draws what the agent points at. Coordinates arrive in DIPs of this window.
 import '@fontsource/funnel-sans/600.css';
 import type { EngineEvent } from '../shared/ipc';
+import { Cursor } from './cursor';
+import type { Point } from './flight';
 
 const ACCENT = '#ff3b6b';
-const GLOW = 'rgba(92, 160, 255, ALPHA)';
 const PULSE_MS = 600;
 const POINTER_MS = 6000;
 const CAPTION_MS = 7000;
@@ -11,7 +12,6 @@ const MS_PER_CHARACTER = 80; // a long caption stays for as long as it takes to 
 const FONT =
   '"Funnel Sans", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif';
 
-type Point = { x: number; y: number };
 type Item =
   | { kind: 'pulse'; at: Point; t: number }
   | { kind: 'pointer'; at: Point; label: string; t: number }
@@ -28,16 +28,21 @@ type Item =
 
 const canvas = document.querySelector('canvas')!;
 const ctx = canvas.getContext('2d')!;
-let items: Item[] = [];
+const glow = document.querySelector<HTMLElement>('.glow')!;
+const cursor = new Cursor(document.querySelector<HTMLElement>('.cursor')!);
+let items: Item[] = []; // `t` is when an item appears; it can lie ahead, when the cursor lands
 let caption: { text: string; t: number } | null = null;
 let captionBg = 'rgba(12, 14, 28, 0.9)';
 let captionFg = '#ffffff';
-let working = false;
 let frame = 0;
 
 const num = (value: unknown, fallback = 0) =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
+const point = (value: Record<string, unknown>): Point => ({
+  x: num(value.x),
+  y: num(value.y),
+});
 const isColor = (value: string) => value !== '' && CSS.supports('color', value);
 
 function resize(): void {
@@ -48,16 +53,17 @@ function resize(): void {
 }
 
 const ops: Record<string, (args: Record<string, unknown>) => void> = {
+  move: (a) => void cursor.flyTo(point(a)),
   pulse: (a) =>
     items.push({
       kind: 'pulse',
-      at: { x: num(a.x), y: num(a.y) },
-      t: performance.now(),
+      at: point(a),
+      t: performance.now() + cursor.flyTo(point(a)),
     }),
   point: (a) =>
     items.push({
       kind: 'pointer',
-      at: { x: num(a.x), y: num(a.y) },
+      at: point(a),
       label: str(a.label),
       t: performance.now(),
     }),
@@ -89,7 +95,11 @@ const ops: Record<string, (args: Record<string, unknown>) => void> = {
 };
 
 window.opensky.onEvent((event: EngineEvent) => {
-  if (event.type === 'working') working = Boolean(event.on);
+  if (event.type === 'working') {
+    const on = Boolean(event.on);
+    glow.dataset.on = String(on);
+    cursor.setWorking(on, event.at as Point | undefined);
+  }
   if (event.type === 'overlay')
     ops[str(event.op)]?.((event.args ?? {}) as Record<string, unknown>);
   wake();
@@ -113,22 +123,9 @@ function draw(now: number): void {
   )
     caption = null;
   ctx.clearRect(0, 0, innerWidth, innerHeight);
-  if (working) drawFrame(now);
-  for (const item of items) drawItem(item, now);
+  for (const item of items) if (item.t <= now) drawItem(item, now);
   if (caption) drawCaption(caption.text);
-  if (working || items.length || caption) wake();
-}
-
-function drawFrame(now: number): void {
-  const breathe = 0.55 + 0.25 * Math.sin(now / 520);
-  ctx.save();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = GLOW.replace('ALPHA', String(breathe));
-  ctx.shadowColor = GLOW.replace('ALPHA', '0.9');
-  ctx.shadowBlur = 24;
-  roundRect(2, 2, innerWidth - 4, innerHeight - 4, 10);
-  ctx.stroke();
-  ctx.restore();
+  if (items.length || caption) wake();
 }
 
 function drawItem(item: Item, now: number): void {

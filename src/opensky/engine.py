@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 from opensky import __version__, asr, memory, safety, secrets, skills, voiceprint
 from opensky.bridges import BACKENDS
-from opensky.config import PRESETS, Config, load_config, save_config
+from opensky.config import FREE_TIER_HINT, PRESETS, Config, load_config, save_config
 from opensky.logs import private
 from opensky.speech import VOICES, available as pocket_available, closing_caption, multilingual_voice
 from opensky import windows_tts, tts_models, edge_speech
@@ -52,6 +52,7 @@ KEY_HELP = {
     "fireworks": "fireworks.ai/api-keys",
     "deepinfra": "deepinfra.com/dashboard?tab=api-keys",
     "github": "github.com/settings/personal-access-tokens",
+    "nvidia": "build.nvidia.com  (free credits)",
     "ollama": "No key: run `ollama serve`",
     "lmstudio": "No key: start the local server in LM Studio",
 }
@@ -59,6 +60,7 @@ LABELS = {
     "openai": "OpenAI", "anthropic": "Anthropic (Claude)", "gemini": "Google Gemini", "xai": "xAI Grok",
     "groq": "Groq", "mistral": "Mistral", "together": "Together AI", "openrouter": "OpenRouter",
     "fireworks": "Fireworks AI", "deepinfra": "DeepInfra", "github": "GitHub Models",
+    "nvidia": "NVIDIA (NIM)",
     "ollama": "Ollama (on this PC)", "lmstudio": "LM Studio (on this PC)",
 }
 def _base_url(value) -> str | None:
@@ -295,22 +297,24 @@ def providers(cfg: Config | None = None) -> list[dict]:
     """
     out = []
     for b in BACKENDS.values():
-        out.append({"id": b.name, "label": b.label, "kind": "plan", "default_model": b.default_model or "",
-                    "installed": b.path() is not None, "sign_in": b.sign_in, "has_key": False, "help": ""})
+        out.append({"id": b.name, "label": b.label, "kind": "plan", "default_model": "",
+                    "installed": b.path() is not None, "sign_in": b.sign_in, "has_key": False, "help": "",
+                    "hint": "", "custom": False})
     for pid, (base, model, _) in sorted(PRESETS.items(), key=lambda kv: LABELS.get(kv[0], kv[0])):
         kind = "local" if pid in LOCAL_PROVIDERS else "api"
         out.append({"id": pid, "label": LABELS.get(pid, pid), "kind": kind, "default_model": model or "",
                     "base_url": base, "installed": True, "sign_in": "", "help": KEY_HELP.get(pid, ""),
+                    "hint": FREE_TIER_HINT.get(pid, ""), "custom": False,
                     "has_key": bool(secrets.get_key(pid))})
     for pid, label in (("polystrata", "PolyStrata"), ("strata", "Strata")):
         current = cfg if cfg is not None and cfg.provider == pid else None
         out.append({"id": pid, "label": label, "kind": "local", "default_model": current.model or "" if current else "",
                     "base_url": current.base_url or "" if current else "", "installed": True, "sign_in": "",
-                    "help": "Enter the local OpenAI-compatible base URL and model ID.", "has_key": bool(secrets.get_key(pid))})
+                    "hint": "", "custom": False, "help": "Enter the local OpenAI-compatible base URL and model ID.", "has_key": bool(secrets.get_key(pid))})
     if cfg is not None and cfg.provider not in BACKENDS and cfg.provider not in PRESETS and cfg.provider not in LOCAL_PROVIDERS:
         out.append({"id": cfg.provider, "label": cfg.provider, "kind": "api", "default_model": cfg.model or "",
                     "base_url": cfg.base_url or "", "installed": True, "sign_in": "", "help": "",
-                    "has_key": bool(secrets.get_key(cfg.provider))})
+                    "hint": "", "custom": True, "has_key": bool(secrets.get_key(cfg.provider))})
     return out
 
 
@@ -643,7 +647,7 @@ class Engine:
             self._saved_messages = list(old.messages)  # preserve active conversation until New Chat
         if not self.running:  # a running task keeps its client until it finishes
             if old is not None:
-                getattr(old.client, "close", lambda: None)()
+                _close(old.client)
             self.prewarm()
         return {"ready": is_ready(self.cfg)}
 
@@ -654,8 +658,31 @@ class Engine:
         warm = getattr(getattr(self.agent, "client", None), "warm", None)
         if warm is not None:
             agent = self.agent
-            ahead = lambda: warm(agent.model, agent.messages, agent.toolbox.schemas())  # noqa: E731
+
+            def ahead() -> None:
+                try:
+                    if self.agent is agent:
+                        warm(agent.model, agent.messages, agent.toolbox.schemas())
+                finally:
+                    if self.agent is not agent and not self.running:  # settings changed meanwhile: leave nothing open
+                        _close(agent.client)
+
             threading.Thread(target=_quietly, args=(ahead,), daemon=True).start()
+
+    def _probe_key(self, provider: str, explicit_url: str, typed_key: str) -> str:
+        """Never inherit credentials when the dialog points at a different endpoint."""
+        if typed_key:
+            return typed_key
+        active = provider == self.cfg.provider
+        preset = PRESETS.get(provider)
+        saved_url = (self.cfg.base_url if active else None) or (preset[0] if preset else "")
+        if explicit_url and explicit_url.rstrip("/") != saved_url.rstrip("/"):
+            return ""
+        env_name = preset[2] if preset else None
+        return ((self.cfg.api_key if active else None)
+                or (os.environ.get("OPENSKY_API_KEY") if active else None)
+                or (os.environ.get(env_name) if env_name else None)
+                or secrets.get_key(provider) or "")
 
     def list_models(self, msg: dict) -> list[str]:
         from opensky.llm import list_models
@@ -673,9 +700,7 @@ class Engine:
             base = PRESETS[provider][0] if provider in PRESETS else ""
         if not base:
             return []
-        # OPENSKY_API_KEY belongs to the active provider: it never goes to an endpoint typed into the request.
-        env = os.environ.get("OPENSKY_API_KEY") if active and not explicit else None
-        key = (msg.get("api_key") or "").strip() or env or secrets.get_key(provider) or ""
+        key = self._probe_key(provider, explicit, (msg.get("api_key") or "").strip())
         return list_models(base, key)
 
     def test_model(self, msg: dict) -> dict:
@@ -695,8 +720,9 @@ class Engine:
         active = provider == self.cfg.provider
         base_url = explicit or (self.cfg.base_url if active else None)
         model = (msg.get("model") or "").strip() or (self.cfg.model if active else None)
-        env = os.environ.get("OPENSKY_API_KEY") if active and not explicit else None
-        api_key = (msg.get("api_key") or "").strip() or env or secrets.get_key(provider) or (self.cfg.api_key if active else None)
+        # A nonempty sentinel prevents Config.resolve from reloading an unrelated
+        # environment/keychain credential when the endpoint was changed in Settings.
+        api_key = self._probe_key(provider, explicit, (msg.get("api_key") or "").strip()) or "not-needed"
         probe_cfg = replace(self.cfg, provider=provider, model=model, base_url=base_url, api_key=api_key)
         return run_model_probe(probe_cfg)
 
@@ -1045,6 +1071,8 @@ class Engine:
         self.hush()
         self.wake()
         self.listen()
+        if not self.running:  # a task is about to be said: have the model's connection open by then
+            self.prewarm()
 
     def wake(self) -> None:
         self.awake_until = time.monotonic() + AWAKE_SECONDS
@@ -1742,6 +1770,10 @@ def _wire_voice(engine: Engine) -> None:
         engine.download_asr_model({"model": engine.cfg.speech_model})
 
 
+def _close(client) -> None:
+    getattr(client, "close", lambda: None)()  # a CLI that runs once per step has nothing to close
+
+
 def _quietly(fn: Callable[[], Any]) -> None:
     try:
         fn()
@@ -1783,6 +1815,9 @@ class JsonOverlay:
 
     def pulse(self, x, y):
         self._send("pulse", x=x, y=y)
+
+    def move(self, x, y):
+        self._send("move", x=x, y=y)
 
     def style(self, background, color):
         self._send("style", background=background, color=color)

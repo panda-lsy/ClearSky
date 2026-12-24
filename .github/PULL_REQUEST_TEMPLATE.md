@@ -8,6 +8,7 @@
 
 ## Checklist
 
-- [ ] `pytest` passes
+- [ ] The target branch is correct (ClearSky: `main`; upstream OpenSky: `dev`)
+- [ ] `pytest` passes (and `npm run typecheck`, `npx oxlint`, `npm test` for `desktop/`)
 - [ ] Tests cover the change at a public edge (see CONTRIBUTING.md)
 - [ ] Docs updated if behaviour or settings changed

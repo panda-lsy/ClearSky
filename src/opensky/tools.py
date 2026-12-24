@@ -19,7 +19,7 @@ BIG_CHANGE = 0.005
 QUIET = 0.15  # after a big change, the screen has settled once it holds this long
 NO_CHANGE = 0.35  # with no big change by now, the action changed little: look
 APP_START = 3.0  # an app can take this long to show a window
-POLL = 0.03
+POLL = 0.03  # at least this long from one look to the next
 
 
 class Overlay(Protocol):
@@ -30,6 +30,7 @@ class Overlay(Protocol):
     def say(self, text: str) -> None: ...
     def clear(self) -> None: ...
     def pulse(self, x: int, y: int) -> None: ...
+    def move(self, x: int, y: int) -> None: ...
     def style(self, background: str | None, color: str | None) -> None: ...
 
 
@@ -39,6 +40,7 @@ class NullOverlay:
     def say(self, text): pass
     def clear(self): pass
     def pulse(self, x, y): pass
+    def move(self, x, y): pass
     def style(self, background, color): pass
 
 
@@ -249,6 +251,7 @@ class ToolBox:
         while True:
             if self.stop_event is not None and self.stop_event.is_set():
                 return self.last if self.last is not None else self.look()
+            looked_at = self.clock()
             shot = self.look()
             now = self.clock()
             if before is not None and changed_share(before, shot.image) >= BIG_CHANGE:
@@ -260,7 +263,7 @@ class ToolBox:
                 settled = now - changed_at >= QUIET
             if settled or now - start >= longest:
                 return shot
-            if self._sleep(POLL):
+            if self._sleep(max(0.0, POLL - (now - looked_at))):
                 return shot
 
     def show_target(self, args: dict) -> None:
@@ -329,8 +332,9 @@ class ToolBox:
         if name == "drag":
             x1, y1 = self._pt(args)
             x2, y2 = self._pt(args, "x2", "y2")
-            ov.pulse(x1, y1)
+            ov.move(x1, y1)
             ex.drag(x1, y1, x2, y2)
+            ov.move(x2, y2)
             return ToolResult("Dragged.", acted=True)
 
         if name == "type_text":
@@ -343,6 +347,7 @@ class ToolBox:
                 except uia.Stale:
                     return ToolResult(f"Not typed: #{args['element']} changed since the list was made. "
                                       "Use the new list.", acted=True, ok=False)
+                ov.move(*el.center)
                 self.reader.focus(el)
             ex.type_text(str(args["text"]))
             return ToolResult(f"Typed {len(str(args['text']))} characters.", acted=True)
@@ -355,7 +360,7 @@ class ToolBox:
         if name == "scroll":
             if "x" in args and "y" in args:
                 x, y = self._pt(args)
-                ov.pulse(x, y)
+                ov.move(x, y)
                 ex.scroll(int(args["amount"]), x, y)
             else:
                 ex.scroll(int(args["amount"]))

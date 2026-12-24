@@ -96,6 +96,8 @@ export interface Provider {
   sign_in: string;
   help: string;
   has_key: boolean;
+  hint?: string;
+  custom?: boolean;
 }
 
 export interface AsrModel {

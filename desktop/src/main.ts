@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
 import { Engine, engineCommand } from './engine';
+import { geometryToOverlay, pointerToOverlay } from './overlay-geometry';
 import {
   BAR_MODES,
   CHANNELS,
@@ -604,27 +605,32 @@ function toDip(event: EngineEvent): EngineEvent {
   return { ...event, args };
 }
 
-/** Where the user's pointer is in the overlay's own coordinates; at the nearest edge when on another screen. */
+function overlayBounds(): Electron.Rectangle {
+  return overlay && !overlay.isDestroyed()
+    ? overlay.getBounds()
+    : allDisplaysBounds();
+}
+
+/** Where the user's pointer is in the spanning overlay's window coordinates. */
 function pointerOnOverlay(): Electron.Point {
-  const { bounds } = screen.getPrimaryDisplay();
-  const { x, y } = screen.getCursorScreenPoint();
-  return {
-    x: Math.min(Math.max(x - bounds.x, 0), bounds.width - 1),
-    y: Math.min(Math.max(y - bounds.y, 0), bounds.height - 1),
-  };
+  return pointerToOverlay(screen.getCursorScreenPoint(), overlayBounds());
 }
 
 function route(event: EngineEvent): void {
   switch (event.type) {
     case 'overlay': {
       const dip = toDip(event);
-      if (dip.op === 'pulse' || dip.op === 'point') {
-        const args = dip.args as Record<string, unknown> | undefined;
-        if (typeof args?.x === 'number' && typeof args?.y === 'number') {
+      const args = (dip.args ?? {}) as Record<string, unknown>;
+      if (dip.op === 'move' || dip.op === 'pulse' || dip.op === 'point') {
+        if (typeof args.x === 'number' && typeof args.y === 'number') {
           dodgeBarForPoint(args.x, args.y);
         }
       }
-      deliver(overlay, dip);
+      // Bar avoidance uses screen DIPs; only the renderer sees window-local coordinates.
+      deliver(overlay, {
+        ...dip,
+        args: geometryToOverlay(args, overlayBounds()),
+      });
       return;
     }
     case 'summon':

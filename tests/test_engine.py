@@ -1659,3 +1659,94 @@ def test_settings_probe_binds_credentials_to_the_selected_endpoint(monkeypatch, 
         assert shell.reply_to(n)["ok"]
     assert seen == [(local, "active-only"), (other, "" if action == "models.list" else "not-needed"),
                     (other, "entered-for-change")]
+
+
+@pytest.mark.parametrize("source", ["config", "env", "provider-env", "keychain"])
+@pytest.mark.parametrize("new_url", ["https://elsewhere.example/v1", ""])
+def test_settings_save_refuses_to_relocate_a_masked_key(monkeypatch, no_keychain, source, new_url):
+    cfg = Config(provider="openai", base_url="https://original.example/v1", model="m")
+    if source == "config":
+        cfg.api_key = "old"
+    elif source == "env":
+        monkeypatch.setenv("OPENSKY_API_KEY", "old")
+    elif source == "provider-env":
+        monkeypatch.setenv("OPENAI_API_KEY", "old")
+    else:
+        no_keychain["openai"] = "old"
+    shell = Shell(cfg=cfg)
+    warm = []
+    shell.engine.prewarm = lambda: warm.append(cfg.resolve())
+    before = vars(cfg).copy()
+    keys = no_keychain.copy()
+    shell.send(type="settings.save", id=1, provider="openai", base_url=new_url, model="new",
+               api_key="", ui_opacity=0.8)
+    assert shell.reply_to(1)["ok"] is False
+    assert vars(cfg) == before and no_keychain == keys and shell.saved == []
+    assert warm == []
+
+
+def test_settings_save_can_rebind_after_an_explicit_fresh_key(monkeypatch, no_keychain):
+    cfg = Config(provider="openai", base_url="https://old.example/v1", model="m", api_key="legacy")
+    no_keychain["openai"] = "old"
+    shell = Shell(cfg=cfg)
+    warm = []
+    shell.engine.prewarm = lambda: warm.append(cfg.resolve())
+    new_url = "https://new.example/v1"
+    shell.send(type="settings.save", id=1, provider="openai", base_url=new_url, model="m", api_key="fresh")
+    assert shell.reply_to(1)["ok"]
+    assert no_keychain == {"openai": "fresh"} and cfg.api_key is None
+    assert warm == [(new_url, "m", "fresh")]
+
+
+def test_settings_save_refuses_an_environment_override_of_a_new_key(monkeypatch, no_keychain):
+    cfg = Config(provider="openai", base_url="https://old.example/v1", model="m")
+    monkeypatch.setenv("OPENAI_API_KEY", "old-env")
+    no_keychain["openai"] = "old-saved"
+    shell = Shell(cfg=cfg)
+    warm = []
+    shell.engine.prewarm = lambda: warm.append(cfg.resolve())
+    shell.send(type="settings.save", id=1, provider="openai", base_url="https://new.example/v1",
+               model="m", api_key="fresh")
+    assert shell.reply_to(1)["ok"] is False
+    assert shell.saved == [] and warm == []
+    assert cfg.base_url == "https://old.example/v1" and no_keychain == {"openai": "old-saved"}
+
+
+def test_settings_save_local_no_auth_switch_and_existing_endpoint_are_allowed(no_keychain):
+    cfg = Config(provider="openai")
+    no_keychain["openai"] = "old-saved"
+    shell = Shell(cfg=cfg)
+    warm = []
+    shell.engine.prewarm = lambda: warm.append(cfg.resolve())
+    local_url = "http://localhost:9000/v1"
+    shell.send(type="settings.save", id=1, provider="strata", base_url=local_url, model="local", api_key="")
+    assert shell.reply_to(1)["ok"]
+    assert warm == [(local_url, "local", "not-needed")]
+    no_keychain["strata"] = "local-key"
+    shell.send(type="settings.save", id=2, provider="strata", base_url=local_url + "/", model="same", api_key="")
+    assert shell.reply_to(2)["ok"]
+    assert warm[-1] == (local_url + "/", "same", "local-key")
+    assert no_keychain == {"openai": "old-saved", "strata": "local-key"}
+
+
+def test_settings_save_other_provider_never_inherits_a_global_key(monkeypatch, no_keychain):
+    cfg = Config(provider="openai", model="m")
+    monkeypatch.setenv("OPENSKY_API_KEY", "old-active")
+    shell = Shell(cfg=cfg)
+    warm = []
+    shell.engine.prewarm = lambda: warm.append(cfg.resolve())
+    shell.send(type="settings.save", id=1, provider="gemini", api_key="")
+    assert shell.reply_to(1)["ok"] is False
+    assert shell.saved == [] and warm == [] and cfg.provider == "openai" and no_keychain == {}
+
+
+def test_settings_save_new_custom_endpoint_for_inactive_provider_requires_its_key(no_keychain):
+    cfg = Config(provider="openai")
+    no_keychain["gemini"] = "old-saved"
+    shell = Shell(cfg=cfg)
+    warm = []
+    shell.engine.prewarm = lambda: warm.append(cfg.resolve())
+    shell.send(type="settings.save", id=1, provider="gemini", base_url="https://different.example/v1")
+    assert shell.reply_to(1)["ok"] is False
+    assert shell.saved == [] and warm == [] and cfg.provider == "openai"
+    assert no_keychain == {"gemini": "old-saved"}

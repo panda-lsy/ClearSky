@@ -557,7 +557,7 @@ class Engine:
             "provider": provider,
             "hotkey": _hotkey(msg["hotkey"]) if msg.get("hotkey") else cfg.hotkey,
             "model": (msg.get("model") or "").strip() or None if "provider" in msg else cfg.model,
-            "base_url": _base_url(msg.get("base_url")) if "provider" in msg else cfg.base_url,
+            "base_url": _base_url(msg.get("base_url")) if "base_url" in msg or provider != cfg.provider else cfg.base_url,
             "mouse_speed": _speed(msg.get("mouse_speed", cfg.mouse_speed), cfg.mouse_speed),
             "confirm_all_actions": confirm_all,
             "permission_mode": perm_mode,
@@ -600,8 +600,14 @@ class Engine:
             "auto_download_asr": bool(msg.get("auto_download_asr", cfg.auto_download_asr)),
         }
         key = (msg.get("api_key") or "").strip()
-        if key and provider not in BACKENDS and not secrets.set_key(provider, key):
-            raise RuntimeError(f"Could not save the key for {provider!r} to your credential store")
+        if provider not in BACKENDS:
+            self._validate_settings_key(provider, changes["base_url"], key)
+            if key and not secrets.set_key(provider, key):
+                raise RuntimeError(f"Could not save the key for {provider!r} to your credential store")
+        if key or provider != cfg.provider:
+            # An old in-memory/legacy-config key must not override a freshly stored
+            # key or silently cross providers through Config.resolve.
+            cfg.api_key = None
         for name, value in changes.items():
             setattr(cfg, name, value)
         if cfg.permission_mode != old_permission_mode:
@@ -668,6 +674,40 @@ class Engine:
                         _close(agent.client)
 
             threading.Thread(target=_quietly, args=(ahead,), daemon=True).start()
+
+    def _validate_settings_key(self, provider: str, base_url: str | None, typed_key: str) -> None:
+        """Fail closed before saving settings that would relocate a saved credential."""
+        cfg = self.cfg
+        same_provider = provider == cfg.provider
+        preset = PRESETS.get(provider)
+        default_url = preset[0] if preset else ""
+        # Only the active provider's custom endpoint and another provider's
+        # standard endpoint are known to us. A key for any other endpoint is
+        # not implicitly authorized for a newly entered address.
+        known_url = (cfg.base_url if same_provider else None) or default_url
+        new_url = base_url or default_url
+        changed_url = new_url.rstrip("/") != known_url.rstrip("/")
+        global_key = cfg.api_key or os.environ.get("OPENSKY_API_KEY")
+        env_name = preset[2] if preset else None
+        env_key = os.environ.get(env_name) if env_name else None
+        # Global/legacy keys are not provider-specific, so switching providers
+        # with these set is also a credential-boundary change.
+        changed_scope = changed_url or (not same_provider and bool(global_key))
+        if not changed_scope:
+            return
+        persisted_key = os.environ.get("OPENSKY_API_KEY") or env_key or secrets.get_key(provider)
+        if not typed_key and any(k and k != "not-needed" for k in (cfg.api_key, persisted_key)):
+            raise ValueError("Base URL or provider changed. Enter the API key for the new endpoint before saving.")
+        env_url = os.environ.get("OPENSKY_BASE_URL")
+        env_provider = os.environ.get("OPENSKY_PROVIDER")
+        if ((env_url and env_url.rstrip("/") != new_url.rstrip("/"))
+                or (env_provider and env_provider != provider)):
+            raise ValueError("Environment provider settings would override the new endpoint. Update or remove them and restart before saving.")
+        # Environment keys have priority over the keychain, including on restart.
+        # A typed key cannot safely take effect if an older env key would win.
+        override = os.environ.get("OPENSKY_API_KEY") or env_key
+        if typed_key and override and override != typed_key:
+            raise ValueError("An environment API key would override the new key. Update or remove it and restart before saving.")
 
     def _probe_key(self, provider: str, explicit_url: str, typed_key: str) -> str:
         """Never inherit credentials when the dialog points at a different endpoint."""
